@@ -11,7 +11,7 @@ const operations = ["assert", "read", "if", "repeat", "transform", "yield", "sto
 function stepKind(step, coordinates) {
     if (!step || typeof step !== "object") return "unknownStep";
     if (step.ruleGroup) return step.ruleGroup.action==="enable" ? "enableRuleGroup" : "disableRuleGroup";
-    if (coordinates) {
+    if (coordinates || step.command === "deviceGesture") {
         return step.command === "deviceGesture" && gestures.has(step.input?.kind) ? step.input.kind : "unknownStep";
     }
     if (commands.has(step.command)) return step.command;
@@ -56,7 +56,7 @@ function point(x, y) {
 function describeStep(step, kind, coordinates) {
     const input = step?.input || {};
     if (step?.ruleGroup) return step.ruleGroup.scenario?.name || step.ruleGroup.name || "";
-    if (coordinates) return kind === "recents" ? "" :
+    if (coordinates || step?.command === "deviceGesture") return kind === "recents" ? "" :
         [point(input.x, input.y), point(input.toX, input.toY)].filter(Boolean).join(" → ");
     const check = kind === "wait" ? {selector: input.target, property: input.property, equals: input.equals} :
         step?.assert || step?.if || step?.repeat?.until;

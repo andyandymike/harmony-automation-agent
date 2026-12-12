@@ -4,6 +4,7 @@ const { randomUUID } = require("node:crypto");
 const { pageView } = require("./model");
 const { parseLocator, selectNodes } = require("../media/elementsLocator");
 const properties = ["text","visible","enabled","checked","selected","focused"];
+const phoneReady = state => state.device && !state.deviceDisconnected && (!state.devices || state.devices.includes(state.device));
 
 class ElementsController {
     constructor(bench, vscode) {
@@ -15,8 +16,13 @@ class ElementsController {
 
     canReuseSnapshot() {
         const b = this.bench;
-        return Boolean(b.state.page?.elements && this.snapshot?.page === b.state.page && this.device === b.state.device &&
+        return Boolean(phoneReady(b.state) && b.state.page?.elements && this.snapshot?.page === b.state.page && this.device === b.state.device &&
             this.snapshot.screenRevision === b.livePanel?.screenRevision && this.view.picture?.src);
+    }
+
+    invalidateSnapshot() {
+        this.view.copied = this.view.copiedSelection = undefined;
+        this.lastPage = this.snapshot = this.view.picture = undefined;
     }
 
     async picture(page) {
@@ -32,10 +38,9 @@ class ElementsController {
         if (this.device !== b.state.device) {
             this.device = b.state.device;
             view.watches = [];
-            view.copied = undefined;
-            this.lastPage = this.snapshot = view.picture = undefined;
+            this.invalidateSnapshot();
         }
-        if ((b.state.tool ?? b.state.mode) !== "inspect" || b.state.deviceDisconnected || !page?.elements || page === this.lastPage) return;
+        if ((b.state.tool ?? b.state.mode) !== "inspect" || !phoneReady(b.state) || !page?.elements || page === this.lastPage) return;
         this.lastPage = page;
         const changes = [];
         for (const watch of view.watches) {
@@ -64,8 +69,13 @@ class ElementsController {
     async handle(message) {
         const b = this.bench, v = this.vscode, state = b.state, view = this.view;
         if ((state.tool ?? state.mode) !== "inspect" || !state.device) return;
-        if (state.deviceDisconnected && ["elementMode","elementSample"].includes(message.type)) return;
-        if (state.draft && !["elementMode","elementSample","elementCopy","elementWatch","elementUnwatch","elementCopySelected","elementUnwatchSelected"].includes(message.type)) return;
+        if (["elementMode","elementSample"].includes(message.type) && !phoneReady(state)) return;
+        if (state.draft && ["elementStep","elementAssert","elementRemove","elementRemoveSelected","elementUndoRemoval","elementSave"].includes(message.type)) {
+            const zh=/^zh/i.test(b.language);
+            throw new Error(state.recording ?
+                (zh ? "正在录制。请先结束录制并处理草稿，再编辑元素流程。" : "Stop and review the recording before editing this workflow.") :
+                (zh ? "请先保存或放弃录制草稿，再编辑元素流程。" : "Save or discard the recording draft before editing this workflow."));
+        }
         if (message.type === "elementMode") {
             if (this.picking === (message.picking === true)) return;
             this.picking = view.picking = message.picking === true;
@@ -106,6 +116,7 @@ class ElementsController {
             return;
         }
         if (message.type === "elementSave") {
+            if (state.caseReview) throw new Error(b.text.stationEditFirst);
             if (!view.steps.length) return;
             const folder = v.workspace.workspaceFolders?.[0];
             const uri = await v.window.showSaveDialog({filters:{JSON:["json"]},

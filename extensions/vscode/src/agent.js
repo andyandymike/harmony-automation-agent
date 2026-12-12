@@ -8,6 +8,26 @@ const { promisify } = require("node:util");
 
 const runExecutable = promisify(execFile);
 
+async function runCommand(executable, args, options, stopTree) {
+    const {signal} = options;
+    signal?.throwIfAborted();
+    if (!stopTree || !signal || process.platform!=="win32") return runExecutable(executable,args,options);
+    // Windows Python entry points can be launchers. Killing just the launcher
+    // leaves its child issuing inputs. Target only our still-running invocation.
+    const pending = runExecutable(executable,args,{...options,signal:undefined});
+    const child = pending.child;
+    const stop = () => {
+        if (!child.pid || child.exitCode!==null || child.signalCode!==null) return;
+        execFile(path.join(process.env.SystemRoot,"System32","taskkill.exe"),
+            ["/PID",String(child.pid),"/T","/F"],{windowsHide:true},error=>{
+                if (error && child.exitCode===null) child.kill();
+            });
+    };
+    signal.addEventListener("abort",stop,{once:true});
+    try { return await pending; }
+    finally { signal.removeEventListener("abort",stop); }
+}
+
 class AgentError extends Error {
     constructor(error) {
         super(error.message);
@@ -42,9 +62,9 @@ class AgentClient {
         try {
             let stdout;
             try {
-                ({ stdout } = await runExecutable(this.executable, args, {
+                ({ stdout } = await runCommand(this.executable, args, {
                     encoding: "utf8", windowsHide: true, maxBuffer: 32 * 1024 * 1024, env: this.env, signal, timeout,
-                }));
+                }, ["start","run","execute"].includes(command)));
             } catch (error) {
                 signal?.throwIfAborted();
                 if (command === "devices" && timeout && error.killed)

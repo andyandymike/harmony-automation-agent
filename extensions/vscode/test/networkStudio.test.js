@@ -51,7 +51,10 @@ test("replay dispatches exactly once while pending and links the resulting excha
     const {network,rec}=model(),m={network},view=await load("networkStudio");
     const messages=[],send=x=>messages.push(x);
     view.openStudio("resend",network,rec);view.studioView(m,en);
-    input(view,"body","{}");click(view,m,"send",send);click(view,m,"send",send);
+    input(view,"body","{}");click(view,m,"send",send);
+    assert.equal(messages.length,0);
+    assert.match(view.studioView(m,en),/Confirm and send once/);
+    click(view,m,"confirm-send",send);click(view,m,"confirm-send",send);click(view,m,"send",send);
     assert.equal(messages.length,1);
     const req=messages[0];assert.equal(req.type,"networkReplay");assert.equal(req.request.sourceId,rec.id);
     network.records.push({...rec,id:"resent",status:201});

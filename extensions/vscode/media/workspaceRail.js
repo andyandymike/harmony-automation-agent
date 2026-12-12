@@ -14,7 +14,8 @@ function label(id, value) {
 function updateAssistant() {
     const { text: t, task } = state;
     const active = task?.status === "running" || task?.status === "stopping";
-    const blocked = Boolean(!state.device || state.draftLocation || state.busy);
+    const reviewBlocked = Boolean(state.busy || state.draftLocation || state.caseEditing);
+    const blocked = Boolean(!state.device || state.disconnected || state.draftLocation || state.busy);
     const goal = el("task-goal");
     el("ai-assistant").hidden = !state.device;
     el("task-heading").textContent = t.stationTask;
@@ -31,6 +32,26 @@ function updateAssistant() {
     el("task-run").hidden = active;
     el("task-stop").hidden = !active;
     el("task-stop").disabled = task?.status === "stopping";
+    const reason = state.draftLocation ? (state.recording ? t.xFinishRecording : t.xReviewRecording) :
+        state.disconnected ? t.xReconnect : state.caseEditing && (task?.canSave || task?.pending?.length) ? t.railCaseEditing : "";
+    el("task-reason").textContent = reason;
+    el("task-reason").hidden = !reason;
+    el("task-pending").hidden = !task?.pending?.length;
+    el("task-pending-title").textContent = t.railPending;
+    const pendingList = el("task-pending-list");
+    const pendingKey = JSON.stringify([state.language, state.device, reviewBlocked, task?.pending]);
+    if (pendingList.dataset.key !== pendingKey) {
+        pendingList.dataset.key = pendingKey;
+        pendingList.replaceChildren(...(task?.pending || []).map(({id, goal, count}) => {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = "rail-button";
+            button.disabled = reviewBlocked;
+            button.textContent = t.railReview.replace("{n}", count).replace("{goal}", () => goal);
+            button.addEventListener("click", () => postLive({type:"reviewTask", id, device:task.key}));
+            return button;
+        }));
+    }
     el("task-output").hidden = !task;
     if (!task) {
         el("assistant-status").textContent = "";
@@ -84,8 +105,8 @@ function updateAssistant() {
     el("task-save-scope").hidden = !(receipts.length && task.canSave);
     el("task-save-scope").textContent = t.aiSaveControls;
     el("task-provider-settings").hidden = task.providerSetup !== true;
-    el("task-save").hidden = !task.canSave || Boolean(state.draftLocation);
-    el("task-save").disabled = Boolean(state.busy || state.caseEditing);
+    el("task-save").hidden = !task.canSave;
+    el("task-save").disabled = reviewBlocked;
 }
 
 export function updateWorkspaceRail(next) {
@@ -111,7 +132,7 @@ export function updateWorkspaceRail(next) {
 el("task-form").addEventListener("submit", event => {
     event.preventDefault();
     const goal = el("task-goal").value.trim();
-    if (goal && !el("task-run").disabled) postLive({ type: "phoneTask", goal });
+    if (goal && !el("task-run").disabled) postLive({ type: "phoneTask", goal, device:state.device });
 });
 el("task-goal").addEventListener("input", event => {
     if (!state) return;
@@ -121,7 +142,7 @@ el("task-goal").addEventListener("input", event => {
 el("task-goal").addEventListener("keydown", event => {
     if ((event.ctrlKey || event.metaKey) && event.key === "Enter") el("task-form").requestSubmit();
 });
-el("task-read").addEventListener("click", () => postLive({ type: "phoneTask", readOnly: true }));
+el("task-read").addEventListener("click", () => postLive({ type: "phoneTask", readOnly: true, device:state.device }));
 el("task-stop").addEventListener("click", () => postLive({ type: "cancelAI" }));
-el("task-save").addEventListener("click", () => postLive({ type: "reviewTask" }));
+el("task-save").addEventListener("click", () => postLive({ type: "reviewTask", id:state.task?.id, device:state.device }));
 el("task-provider-settings").addEventListener("click", () => vscode.postMessage({ type: "aiSettings" }));

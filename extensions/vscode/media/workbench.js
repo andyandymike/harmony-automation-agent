@@ -1,6 +1,7 @@
 import { vscode } from "./bridge.js";
 import { pytestWorkflow } from "./pytestCase.js";
-import { recordingWorkspace } from "./recordingWorkspace.js";
+import { recordingWorkspace, deviceConnection } from "./recordingWorkspace.js";
+import { stationActivity, replacementTarget } from "./stationActivity.js";
 import { recordedStepPreview } from "./stepPreview.js";
 import { caseBddView, caseStepLabel, caseLibraryView, casePendingNotice, caseRunHistory, caseRunStatus, caseRunTime, caseHistoryEntries, isCaseRun } from "./caseLibrary.js";
 import { caseReviewView, caseStepActions, caseFeedbackView, caseEditorClick, caseEditorInput, caseEditorSubmit, openCaseEditor,
@@ -44,6 +45,10 @@ let contentSignature = "";
 let contentContext;
 let previousDisclosures = new Map();
 let explorationReturn;
+let networkReturn;
+let previewHidden = false;
+const narrow = window.matchMedia("(max-width: 760px)");
+let composingReplacement = false, delayedFrame, replacementCleared = false;
 let requestedWorkspaceTab;
 let pendingFocus;
 let requestedCaptureFocus;
@@ -166,9 +171,17 @@ function revealNode(ref) {
 }
 
 function previewNode(node) {
-    selection.ref=node?.ref || "";
+    chooseControl(node?.ref || "");
     if (node) revealNode(node.ref);
     selectElement(node,true);
+}
+
+function chooseControl(ref) {
+    if (selection.ref!==ref) {
+        replacements.clear();
+        replacementCleared = false;
+    }
+    selection.ref = ref;
 }
 
 function image(view) {
@@ -183,7 +196,8 @@ function nodeDetails(node) {
         const canPick = model.elements?.picking && picture?.src && picture.frameId === model.page?.frameId;
         return `<p class="node-hint">${h(canPick ? t.stationPickOnScreen : t.stationPickNative)}</p>`;
     }
-    const actions = [
+    const blocked = model.draft && !(model.recording && model.draft.location!=="phone" && model.draft.stepFormat==="controls");
+    const actions = blocked ? "" : [
         node.editable && `<div class="input-tools"><input id="replacement" type="text" value="${h(replacements.get(node.ref))}"
             aria-label="${h(t.enterText)}" placeholder="${h(t.enterText)}">${button(t.fill, "action", { primary: true, attrs: {"data-command":"fill"} })}</div>`,
         node.pressable && button(t.press, "action", { primary: !node.editable, attrs: {"data-command":"press"} }),
@@ -206,12 +220,13 @@ function inspector() {
     const page = model.page;
     const selected = page?.nodes.find(node => node.ref === selection.ref);
     const picking = model.elements?.picking;
-    const refresh = button(picking ? t.stationRefreshSnapshot : t.stationRefreshNodes, "observe", { off: !model.device });
+    const refresh = button(picking ? t.stationRefreshSnapshot : t.stationRefreshNodes, "observe", { off: !model.devices.includes(model.device) });
     const mode = picking ? word("Pick element","选取元素") : word("Live phone","实时操作");
     const heading = `<header class="inspect-mode-head"><div><small>${h(t.workbenchElements)}</small>
         <h1>${h(model.deviceDisconnected ? t.stationInspector : mode)}</h1></div>${model.deviceDisconnected ? "" : refresh}</header>`;
-    if (model.deviceDisconnected) return heading + `<section class="inspect-empty"><p role="status">${h(t.liveDisconnected)}</p></section>`;
-    if (!page) return heading + `<section class="inspect-empty"><p role="status">${h(model.busy ? t.stationReadingControls : model.device ? t.stationAwaitControls : t.noObservation)}</p></section>`;
+    const connection=deviceConnection(model,t);
+    if (model.deviceDisconnected || !model.devices.includes(model.device) || !page) return heading + `<section class="inspect-empty"><p role="status">${h(
+        connection.kind==="connected" ? model.busy ? t.stationReadingControls : t.stationAwaitControls : connection.detail)}</p></section>`;
     const nodes = filteredNodes();
     const locators=page.elements ? nodes.filter(node=>node.selector) : [];
     locatorSelection.update(JSON.stringify([page.frameId,inspectFilter,interactiveOnly]),locators.map(node=>node.ref),model.busy);
@@ -241,7 +256,8 @@ function inspector() {
             <h2 id="selected-name" tabindex="-1">${h(selected?.label || word("No control selected","尚未选取控件"))}</h2>
             ${selected?.type ? `<code class="selected-type">${h(selected.type)}</code>` : ""}</header>
             <div id="node-info">${nodeDetails(selected)}</div></div></div>`;
-    return heading + elementsFooter(previewNode,inspection) + capture + log;
+    const note = replacementCleared ? `<p role="status">${word("The editable target changed. Check it and enter the text again.","输入目标已变化，请核对控件后重新填写。")}</p>` : "";
+    return heading + note + elementsFooter(previewNode,inspection) + capture + log;
 }
 
 function elementOptions(nodes, ref) {
@@ -250,12 +266,12 @@ function elementOptions(nodes, ref) {
 }
 
 function devicePicker() {
-    const blocked = model.busy || Boolean(model.draft || model.caseReview);
+    const blocked = model.busy || Boolean(model.draft) || Boolean(model.caseReview?.pendingSave);
     const captureActive = model.nativeCaptureActive || model.network?.capturing;
     const options = model.devices.map(id => `<option value="${h(id)}" ${id === model.device ? "selected" : ""}>${h(id)}</option>`).join("");
-    const lookupLabel = model.discoveringDevices ? t.stationCheckingDevices : model.deviceLookupError ? t.stationDeviceLookupFailed : t.stationUnconnected;
+    const lookupLabel = deviceConnection(model,t).status;
     const device = options ? `<select data-field="device" aria-label="${h(t.selectDevice)}"
-        title="${h(t.selectDevice)}" ${disabled(blocked || captureActive)}>
+        title="${h(blocked || captureActive ? word("Finish the current task before switching phones","结束当前任务后可切换设备") : t.selectDevice)}" ${disabled(blocked || captureActive)}>
         ${model.devices.includes(model.device) ? "" : `<option value="">${h(t.selectDevice)}</option>`}${options}</select>` :
         `<span class="station-device-status" role="status" title="${h(model.deviceLookupError || lookupLabel)}">${h(lookupLabel)}</span>`;
     const refreshLabel = model.discoveringDevices ? t.stationCheckingDevices : t.refreshDevices;
@@ -277,14 +293,17 @@ function toolBack(surface) {
 
 function topBar() {
     const deviceActions = model.tool==="inspect" && model.device && !model.deviceDisconnected ? `<div class="station-device-actions" role="group"
-        aria-label="${h(t.stationSessionTools)}">${button(t.openApp,"openApp",{off:!model.page})}
+        aria-label="${h(t.stationSessionTools)}">${button(t.openApp,"openApp",{off:!model.page || !!model.draft})}
         ${button(t.screenshot,"screenshot",{off:!model.page})}</div>` : "";
     return `<div class="station-top-inner"><div class="station-identity"><span class="station-mark" aria-hidden="true"></span>
         <span>Harmony <strong>Agent</strong></span></div>${devicePicker()}<div class="station-utilities">
+        <button id="station-screen" class="station-link" type="button" data-type="toggleScreen" aria-controls="live-device" aria-expanded="${!previewHidden}">
+            ${h(previewHidden ? t.stationShowPreview : t.stationHidePreview)}</button>
         <details class="station-settings"><summary class="station-tool" title="${h(t.stationSettings)}" aria-label="${h(t.stationSettings)}">
         ${artIcon("settings")}</summary><div class="station-menu">
         ${button(t.selectProjectRuntime + (model.runtimeName ? " · " + model.runtimeName : ""), "projectRuntime")}
-        ${button(t.stationAiSettings, "aiSettings")}${button(t.loadSettings, "settings")}${deviceActions}</div></details></div></div>`;
+        ${button(t.stationAiSettings, "aiSettings")}${button(t.loadSettings, "settings")}${deviceActions}</div></details></div></div>
+        ${stationActivity(model,word)}`;
 }
 
 function stepInfo(step) {
@@ -338,6 +357,7 @@ function recordableControls() {
 }
 
 function recordingDimensions(draft) {
+    if (draft.originAI || draft.location==="ai") return h(t.stationTask + " · " + t.recordFormatControls);
     const location = ({phone:t.recordLocationPhone,preview:t.recordLocationPreview,auto:t.recordWaiting})[draft.location];
     if (draft.automatic) return h(location);
     const format = draft.stepFormat === "controls" ? t.recordFormatControls : t.recordFormatCoordinates;
@@ -568,7 +588,7 @@ function caseWorkspace() {
     if (!model.plan) return recordingWorkspace(model,t);
     const run = selectedCaseRun();
     const review = run && model.failureReview;
-    const ready = model.devices.includes(model.device);
+    const ready = model.devices.includes(model.device) && !model.deviceDisconnected;
     const coordinates = model.planSummary?.source==="coordinates" || (!model.caseBdd && run?.entry.source==="device");
     const unavailable = model.pytestCase && (model.pytestReadiness?.issue || model.pytestReadiness?.workspaceBinding ||
         (model.pytestCase.requiresRuleGroup && !model.pytestReadiness?.ruleGroup));
@@ -586,10 +606,10 @@ function caseWorkspace() {
     const runnable = validCase && !pending?.length;
     const exploreDraft = pending?.length && model.caseDefinitions ? actionButton(word("Explore the whole draft","探索整个草稿"),
         {primary:true,disabled:model.busy,attrs:{"data-compose":"reviseCase"}}) : "";
-    const needsPhone = runnable && runner!=="pytest" && !ready;
+    const needsPhone = runnable && !ready;
     const runButton = running && run.canStop ?
-        actionButton(word("Stop replay","停止回放"),{primary:true,attrs:{id:"case-run-action","data-type":"stopRun","data-id":run.entry.id}}) :
-        button(running ? word("Running…","运行中…") : review ? word("Run current case","运行当前用例") :
+        actionButton(word("Stop run","停止运行"),{primary:true,attrs:{id:"case-run-action","data-type":"stopRun","data-id":run.entry.id}}) :
+        button(running ? run.stopping ? word("Stopping…","正在停止…") : word("Running…","运行中…") : review ? word("Run current case","运行当前用例") :
             coordinates ? word("Replay","回放") : word("Run","运行"),coordinates ? "run" : "caseRun",
             {primary:!review,off:running||needsPhone||!runnable,attrs:{id:"case-run-action","data-runner":runner,"data-id":model.plan.uri}});
     const origin = model.activeCase?.origin;
@@ -611,7 +631,7 @@ function caseWorkspace() {
         run.entry.sourceDigest===model.planDigest && model.caseBdd &&
         (run.entry.composedBdd || bddDefinition(model.caseBdd)===bddDefinition(run.bdd));
     const definition = model.caseBdd ? definitionBdd(joined ? run : undefined,coordinates) : planPreview(model.planSummary);
-    const headingNote = [coordinates&&word("Coordinate recording","坐标录制"),needsPhone&&(coordinates ?
+    const headingNote = [coordinates&&word("Coordinate recording","坐标录制"),needsPhone&&(model.deviceDisconnected ? t.stationReconnectFirst : coordinates ?
         word("Connect a phone to replay","连接手机后可回放") : word("Connect a phone to run","连接手机后可运行"))].filter(Boolean).join(" · ");
     const settings = validCase && (!coordinates || ruleGroup) ?
         `<details id="case-run-settings" class="case-run-settings" ${model.flowDebug?.planUri===model.plan.uri ? "open" : ""}>
@@ -631,7 +651,7 @@ function caseWorkspace() {
         button(word("Load failure step evidence","读取失败步骤证据"),"step",{attrs:{"data-id":run.entry.id,"data-index":review.index}}));
     const manualEdit = failureRow && caseEditValue(word("Edit the failed step manually","手动编辑失败步骤"),"stepDetails",
         {path:failureRow.path,defaultName:failureRow.name || failureRow.text,failure:true});
-    const rerun = run?.entry.source!=="device" && run?.entry.sourceDigest && run.entry.sourceDigest===model.planDigest ?
+    const rerun = ready && run?.entry.source!=="device" && run?.entry.sourceDigest && run.entry.sourceDigest===model.planDigest ?
         (run.entry.source==="pytest" ? model.pytestCase && "pytest" : ready && "workbench") : undefined;
     return `<section class="plan-sheet case-detail-sheet"><header class="case-detail-head">
         <div class="case-heading"><h1>${model.caseDefinitions ? caseEditValue(title,"name") : h(title)}</h1>
@@ -833,7 +853,7 @@ function focusKey(el) {
     if (el.matches("summary")) return el.parentElement.id ? "#" + CSS.escape(el.parentElement.id) + " > summary" :
         el.closest(".station-settings") ? ".station-settings > summary" : "";
     const attrs = ["data-field", "data-type", "data-el", "data-x", "data-net", "data-bdd", "data-compose","data-compose-field",
-        "data-source-id","data-side","data-area", "data-path",
+        "data-source-id","data-side","data-area", "data-path","data-receipt",
         "data-row", "data-checkpoint", "data-view", "data-index", "data-command", "data-direction", "data-target", "data-id",
         "data-ref", "data-phase", "data-replacement", "data-case-area", "data-case-path", "data-case-index", "data-case-add", "data-inline",
         "data-list-pick","data-list-name","data-list-action"];
@@ -845,6 +865,45 @@ function rememberCasePosition(path) {
     caseReturnPosition={key:shell.dataset.caseKey,top:toolContent.scrollTop,path,
         opened:Array.from(root.querySelectorAll(".case-bdd details[open][id]"),item=>item.id)};
 }
+
+function rememberNetworkPosition(control) {
+    networkReturn = {
+        surface:shell.dataset.surface, key:focusKey(control), top:toolContent.scrollTop,
+        id:control.dataset.net==="explorationStep" ? model.exploration?.id : model.run?.entry.id,
+        opened:Array.from(root.querySelectorAll("details[open][id]"),item=>item.id)
+    };
+}
+
+function restoreNetworkPosition(surface) {
+    if (!networkReturn) return;
+    if (surface==="network") { networkReturn.inNetwork=true; return; }
+    if (!networkReturn.inNetwork || model.busy) return;
+    const {key,id,surface:origin,opened,top}=networkReturn;
+    networkReturn=undefined;
+    if (surface!==origin || id!==(surface==="case" ? model.run?.entry.id : model.exploration?.id)) return;
+    for (const item of opened) {
+        const disclosure=document.getElementById(item);
+        if (disclosure?.matches("details")) disclosure.open=true;
+    }
+    const target=root.querySelector(key);
+    if (!target) return;
+    for (let parent=target.parentElement;parent && parent!==root;parent=parent.parentElement) {
+        if (parent.matches("details")) parent.open=true;
+    }
+    toolContent.scrollTop=top;
+    target.focus({preventScroll:true});
+    target.scrollIntoView({block:"nearest",inline:"nearest"});
+}
+
+function focusSelectedControl() {
+    const heading=document.getElementById("selected-name");
+    heading?.focus({preventScroll:true});
+    heading?.scrollIntoView({block:"start"});
+}
+
+narrow.addEventListener("change",()=>{
+    if (previewHidden && !narrow.matches) { previewHidden=false; render(); }
+});
 
 function previewLibraryCase(uri) {
     if (!uri || pendingLibraryPreview || model.busy || model.tool!=="recordings" || model.caseReview || model.draft) return;
@@ -886,6 +945,9 @@ function render() {
     if (previous !== surface || (focus !== document.body && key !== pendingFocus?.key)) pendingFocus = undefined;
     shell.dataset.surface = surface;
     shell.dataset.tab = selected;
+    if (previous!==surface || !model.devices.includes(model.device) || model.deviceDisconnected || model.caseReview?.stepTargets?.picture)
+        previewHidden = false;
+    shell.dataset.previewHidden=String(previewHidden);
     const nav = topBar();
     if (headerSignature !== nav) {
         header.innerHTML = nav + '<div id="station-feedback" hidden role="alert"></div>';
@@ -933,7 +995,8 @@ function render() {
         <div class="test-detail">${detail}</div></div>` : detail;
     const libraryContext = JSON.stringify([surface,model.device]);
     const itemContext = inCase ? itemKey : surface==="network" ? model.network?.viewedGroup?.id || model.network?.activeScenarioId :
-        surface==="inspect" ? selection.ref : areaTask ? model.caseComposition?.viewId :
+        surface==="inspect" ? (model.page?.complete && model.page.nodes.find(node=>node.ref===selection.ref)?.selector) || selection.ref :
+        areaTask ? model.caseComposition?.viewId :
         surface.startsWith("exploration") ? model.exploration?.id || model.explorationFlow?.id : undefined;
     const context = JSON.stringify([libraryContext,itemContext]);
     if ((html !== contentSignature || context !== contentContext) && !inlineInsertion.deferRender(model,surface)) {
@@ -999,6 +1062,7 @@ function render() {
             heading.focus({preventScroll:true});
         }
     }
+    restoreNetworkPosition(surface);
     if (requestedCaptureFocus) {
         const capture = model.network?.capture;
         if (surface !== "network" || model.device !== requestedCaptureFocus.device ||
@@ -1026,8 +1090,21 @@ function render() {
     }
 }
 
-window.addEventListener("message", event => {
-    const message = event.data;
+// Do not replace the input DOM while an IME owns the composition. A poll
+// already in flight when editing started can still send a final frame.
+root.addEventListener("compositionstart", event=>{
+    if (["replacement","el-locator"].includes(event.target.id)) composingReplacement=true;
+});
+root.addEventListener("compositionend", event=>{
+    if (!["replacement","el-locator"].includes(event.target.id)) return;
+    composingReplacement=false;
+    if (event.target.id==="replacement") replacements.set(selection.ref,event.target.value);
+    const latest=delayedFrame;
+    delayedFrame=undefined;
+    if (latest) receiveMessage(latest);
+});
+window.addEventListener("message",event=>receiveMessage(event.data));
+function receiveMessage(message) {
     if (message.type==="caseLibraryPreviewed") {
         if (pendingLibraryPreview!==message.id) return;
         pendingLibraryPreview=undefined;
@@ -1040,18 +1117,27 @@ window.addEventListener("message", event => {
     if (!message.state) return;
     const sameDevice = message.state.device === model?.device;
     const sameInspector = sameDevice && message.state.tool === "inspect";
+    if (composingReplacement && sameInspector && !message.state.deviceDisconnected) {
+        delayedFrame=message;
+        return;
+    }
+    delayedFrame=undefined;
+    composingReplacement=false;
     if (!sameDevice) {
         inspectFilter = "";
         interactiveOnly = false;
     }
     if (message.state.page?.frameId !== model?.page?.frameId || message.state.device !== model?.device) {
         if (message.state.device !== model?.device) collapsedNodes.clear();
-        const oldSelector = sameInspector && model.page?.nodes.find(node => node.ref === selection.ref)?.selector;
-        const match = oldSelector && message.state.page?.nodes.find(node =>
-            node.selector && JSON.stringify(node.selector) === JSON.stringify(oldSelector));
+        const page=message.state.page;
+        const match=sameInspector && page?.elements && rebindElement(page);
+        const value=replacements.get(selection.ref);
+        const target=value && replacementTarget(model,message.state,selection.ref);
         selection.ref = match?.ref || "";
         selection.filter = "";
         replacements.clear();
+        if (target && target===selection.ref) replacements.set(target,value);
+        replacementCleared=Boolean(sameInspector && page && value && !replacements.size);
     }
     if (!message.state.draft) {
         selection.confirmDiscard = false;
@@ -1093,7 +1179,7 @@ window.addEventListener("message", event => {
             editor?.click();
         } else caseEditOrigin=undefined;
     }
-});
+}
 
 function focusCaseWork(path, block="center") {
     if (path==="case") {
@@ -1112,6 +1198,7 @@ function handleClick(event) {
     const control = event.target.closest("button");
     if (!control || control.disabled) return;
     if (listSelectionClick(control,sendWorkbench,render)) return;
+    if (control.dataset.type==="caseCancel" && inlineInsertion.refocusDescription()) return;
     if (inlineInsertion.click(control,model,language)) return;
     if (compositionClick(control,model,sendWorkbench,render)) return;
     if (event.target.closest("[data-tree-toggle]")) {toggleNode(control);return;}
@@ -1123,6 +1210,7 @@ function handleClick(event) {
         if (options) options.open = false;
         requestedCaptureFocus = {action:control.dataset.net,device:model.device,previousId:model.network?.capture?.id};
     }
+    if (control.dataset.type==="networkStep" || control.dataset.net==="explorationStep") rememberNetworkPosition(control);
     if (networkClick(control,model,message=>vscode.postMessage(message),render)) return;
     if (flowDebugClick(control,model,message=>{
         if (message.type==="flowDebugStart" && runWithoutRuleGroup.delete(model.plan?.uri)) message.skipRuleGroup=true;
@@ -1189,6 +1277,12 @@ function handleClick(event) {
         explorationReturn="workflow";
         rememberCasePosition(control.closest("[data-case-step]")?.dataset.caseStep);
     }
+    if (type==="toggleScreen") {
+        previewHidden = !previewHidden;
+        render();
+        document.getElementById("station-screen").focus({preventScroll:true});
+        return;
+    }
     if (type === "stopRecord") {
         document.getElementById("record").click();
         return;
@@ -1210,7 +1304,7 @@ function handleClick(event) {
             inspectFilter = "";
             interactiveOnly = false;
         }
-        selection.ref = target;
+        chooseControl(target);
         revealNode(target);
         if (model.page.elements) selectElement(model.page.nodes.find(n=>n.ref === target),true);
         render();
@@ -1248,10 +1342,12 @@ function handleClick(event) {
         menu.querySelector("summary").focus({preventScroll:true});
     }
     if (ref) {
-        selection.ref = ref;
+        chooseControl(ref);
         if (model.page?.elements) selectElement(model.page.nodes.find(n=>n.ref === ref),true);
+        if (narrow.matches && model.elements?.picking) previewHidden=true;
         render();
-        if (event.detail === 0) root.querySelector(".node-row[aria-selected=true]")?.focus();
+        if (previewHidden) focusSelectedControl();
+        else if (event.detail === 0) root.querySelector(".node-row[aria-selected=true]")?.focus();
         return;
     }
     if (!type) return;
@@ -1392,6 +1488,7 @@ root.addEventListener("input", event => {
         return;
     }
     if (event.target.id === "replacement" || event.target.hasAttribute("data-replacement")) {
+        replacementCleared=false;
         replacements.set(event.target.dataset.target || selection.ref, event.target.value);
     } else if (event.target.id === "control-filter") {
         selection.filter = event.target.value;
@@ -1479,10 +1576,12 @@ bindElements(render, ref => {
         inspectFilter = "";
         interactiveOnly = false;
     }
-    selection.ref = ref;
+    chooseControl(ref);
     revealNode(ref);
     selectElement(model.page.nodes.find(n=>n.ref===ref),true);
+    if (narrow.matches && model.elements?.picking) previewHidden=true;
     render();
+    if (previewHidden) focusSelectedControl();
     const row = root.querySelector(".node-row[aria-selected=true]");
     const list = document.getElementById("node-list");
     if (row && list) {

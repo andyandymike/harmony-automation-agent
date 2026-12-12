@@ -5,6 +5,9 @@ import { changedFields, exchangeDifferences } from "./networkInspector.js";
 import { editScenario, drawEditor, updateEditor, editorAction, scenarioValue } from "./networkEditor.js";
 import { diffRows } from "./networkDetail.js";
 import { fieldView, readField, resetField, fieldClick, fieldInput } from "./ui/fieldEditor.js";
+import "./networkRoute.js";
+
+const {replayRoute}=globalThis.harmonyNetworkRoutes;
 
 const opaque = value => /\[redacted\]/i.test(String(value));
 const requestMethods = ["GET","POST","PUT","PATCH","DELETE","HEAD","OPTIONS"];
@@ -186,6 +189,39 @@ let state={page:"rules",feedback:{}}, replayPanel, composer;
 const rulePanels=new Map(), pendingOperations=new Map(), composers=new Map();
 const gateway={};
 const translate=(en,zh)=>en;
+// Keep the actual form object: the structured field editor keys its inputs and undo stack by owner.
+function retainRuleDraft() {
+    if (state===composer || state.page!=="rule" || !state.form) return;
+    const form=state.form;
+    form.draftKey??=crypto.randomUUID();
+    (state.drafts??=new Map()).set(form.draftKey,form);
+    state.discarding=false;
+}
+function draftFor(panel,id) {
+    if(!panel?.drafts || !id)return;
+    return [...panel.drafts.values()].find(f=>!f.detached && f.owner.originalRule?.id===id);
+}
+export function hasRuleDraft(id) {return Boolean(draftFor(state,id));}
+export function groupHasRuleDraft(groupId) {
+    const panel=state.scenarioId===groupId ? state : rulePanels.get(groupId);
+    return Boolean(panel?.drafts?.size);
+}
+function draftButtons(w) {
+    return [...(state.drafts?.values() || [])].map(form=>
+        button("continue",w("Continue editing ","继续编辑 ")+(form.id || form.owner.originalRule?.id || w("Draft","草稿")),
+            {id:form.draftKey,disabled:!!state.feedback.busyOperation})).join("");
+}
+function reconcileDrafts(n) {
+    if (!state.drafts || state.feedback.busyOperation) return;
+    for (const form of state.drafts.values()) {
+        const original=form.owner.originalRule;
+        if (!original || form.detached)continue;
+        const current=n.scenario.rules.find(r=>r.id===original.id);
+        // A removed or externally changed rule may be recreated under the same name.
+        // Keep its old input available for an explicit copy, never silently rebind it.
+        if (JSON.stringify(current)!==JSON.stringify(original)) form.detached=true;
+    }
+}
 function clearFeedback() {
     pendingOperations.delete(state.feedback.operationId);
     state.feedback={};
@@ -274,25 +310,24 @@ export function openStudio(page,network,record,rule,seed) {
         return;
     }
     resumeStudioRules(network);
-    const previous = state.parkedForm;
-    const parked = rule && previous?.seedId===record?.id &&
-        JSON.stringify(previous?.owner?.originalRule)===JSON.stringify(rule) ? previous : undefined;
-    if(state.page==="rule") state.parkedForm=state.form;
-    else if(parked) state.parkedForm=undefined;
+    if (state.feedback.busyOperation==="networkUpsertRule") return;
+    reconcileDrafts(network);
+    const parked=draftFor(state,rule?.id);
+    state.discarding=false;
     state.page=page;
     clearFeedback();
     state.removeId=state.rename=state.savedSourceId=undefined;
     state.form=undefined;
     if(page==="rule") {
         state.form=parked || ruleDraft(network,record,rule,seed);
-        if(parked) return;
+        if(parked) {if(record) parked.seedId=record.id;return;}
         state.form.quickField=Boolean(seed);
         if(seed) state.form.id=draftId(network,record.method+" "+record.path+" · "+fieldName(seed));
         state.form.owner={scenarioId:network.activeScenarioId,originalRule:rule?copy(rule):null};
     }
 }
 export function studioActive() {return state.page;}
-export function editingRuleId() {return state.page==="rule" ? state.form.owner?.originalRule?.id : undefined;}
+export function editingRuleId() {return state.page==="rule" && !state.form.detached ? state.form.owner?.originalRule?.id : undefined;}
 export function resendSourceId() {return state.page==="resend" ? state.form.sourceId : undefined;}
 export function moveStudioRule(model,id,index,send,render) {
     const n=model.network;
@@ -310,7 +345,10 @@ function request(send,type,payload) {
     send({type,...payload,revision});
 }
 export function observeStudio(n) {
-    const op=n.operation;
+    observeOperation(n.busyReceipt,n);
+    observeOperation(n.operation,n);
+}
+function observeOperation(op,n) {
     if(!op?.revision) return;
     if(op.revision===gateway.revision) {
         gateway.revision=undefined;
@@ -335,6 +373,7 @@ export function observeStudio(n) {
         });
     }
     if(op.type==="networkUpsertRule") {
+        panel.drafts?.delete(panel.form?.draftKey);
         panel.savedSourceId=panel.form?.seedId;
         panel.page="rules";f.notice=["Rule saved","规则已保存"];
         if(composers.get(panel.key)===panel) {
@@ -344,7 +383,6 @@ export function observeStudio(n) {
             if(name)f.notice=["Rule saved to “"+name+"”","规则已保存到「"+name+"」"];
             if(state===panel) {
                 const group=rulePanels.get(scenarioId)||{scenarioId};
-                if(group.page==="rule")group.parkedForm=group.form;
                 if(!group.feedback?.busyOperation)
                     Object.assign(group,{page:"rules",form:undefined,feedback:f,savedSourceId:panel.savedSourceId});
                 rulePanels.set(scenarioId,group);
@@ -357,7 +395,15 @@ export function observeStudio(n) {
     }
     if(op.type==="networkRuleUndo") f.notice=["Rule restored","规则已恢复"];
     if(op.type==="networkRuleCopy") f.notice=["Copy saved, currently disabled","已保存副本，暂未启用"];
-    if(op.type==="networkRuleRename") {panel.rename=undefined;f.notice=["Rule renamed","规则已重命名"];}
+    if(op.type==="networkRuleRename") {
+        const renamed=panel.rename, form=draftFor(panel,renamed?.id);
+        if(form && JSON.stringify(form.owner.originalRule)===JSON.stringify(renamed.original)) {
+            const name=renamed.name.trim();
+            if(form.id===renamed.id)form.id=name;
+            form.owner.originalRule={...renamed.original,id:name};
+        }
+        panel.rename=undefined;f.notice=["Rule renamed","规则已重命名"];
+    }
     if(op.type==="networkReplay") f.replayId=op.recordId;
 }
 function button(id,title,options={}) {
@@ -394,9 +440,9 @@ export function gatewayView(model,w,{replay=false,manualInHeader=false}={}) {
     return `<section class="ns-gateway" aria-label="${w("Test gateway","测试网关")}">
         <div class="ns-gateway-head">${gatewayIndicator(n,w)}
         <div class="ns-tools">${!n.running||!replay?button("server",n.running?w("Stop gateway","停止网关"):w("Start gateway","启动网关"),{disabled:model.busy}):""}
-        ${!replay && n.running && n.mappedDevice!==model.device?button("map",w("Connect phone","连接手机"),{disabled:!model.device||model.busy}):""}
-        ${button("route",w("Configure route","配置路由"))}</div></div>
-        ${!replay && !manualInHeader ? manualMockStatus(n,w,model.busy) : ""}
+        ${!replay && n.running && n.mappedDevice!==model.device?button("map",w("Connect phone","连接手机"),{disabled:model.deviceDisconnected||!model.devices?.includes(model.device)||model.busy}):""}
+        ${button("route",w("Configure route","配置路由"),{disabled:!!gateway.revision})}</div></div>
+        ${!manualInHeader ? manualMockStatus(n,w,model.busy) : ""}
         ${!replay && n.caseRules ? `<p class="ns-route"><span>${w("Case run","用例运行")}</span>
             ${html(n.caseRules.names?.map(name=>name || w("Unnamed rule group","未命名规则组")).join(w(", ","、")) ||
                 w("Rule groups off","规则组已关闭"))}</p>` : ""}
@@ -404,9 +450,13 @@ export function gatewayView(model,w,{replay=false,manualInHeader=false}={}) {
         ${n.running?`<p class="ns-route"><span>${w("Gateway","网关")}</span><code>${html(n.baseUrl)}</code></p>`:""}
         ${!replay && n.running && n.mapping?`<p class="ns-route"><span>${w("Phone app base URL","手机应用 API 基址")} · ${html(n.mappedDevice)}</span><code>${html(n.mapping)}</code></p>`:""}
         ${gateway.open?`<div class="ns-route-form">${fields("upstream",w("Development upstream origin","开发上游地址"),gateway.upstream??n.upstream??"",
-            {placeholder:"http://127.0.0.1:3000",mono:true})}
+            {placeholder:"http://127.0.0.1:3000",mono:true,disabled:!!gateway.revision})}
             ${note(w("Enter the origin of your local development service. Leave it empty to serve local rules only.","填写本机开发服务的源地址。留空时，网关仅提供本地规则。"))}
-            <div class="ns-tools">${button("save-route",w("Save route","保存路由"),{primary:true,disabled:!!gateway.revision})}</div>
+            ${model.busy && !gateway.revision ? note(replayPanel?.feedback.busyOperation==="networkReplay" ?
+                w("Wait for the resend to finish before saving.","请求正在重发，完成后可保存路由。") :
+                w("Wait for the current operation to finish before saving.","工作台正在处理其他操作，完成后可保存路由。")) : ""}
+            <div class="ns-tools">${button("cancel-route",w("Cancel","取消"),{disabled:!!gateway.revision})}
+                ${button("save-route",gateway.revision?w("Saving…","正在保存…"):w("Save route","保存路由"),{primary:true,disabled:!!gateway.revision||model.busy})}</div>
         </div>`:""}
         ${!replay && n.running && n.mapping?note(w("Set the test app’s API base URL to the phone address above.","将测试应用的 API 基址设为上方手机地址。")):""}
         ${!replay && n.pendingMappingCleanup?.length?note(w("Reconnect or refresh to release previous phone mappings · ","重新连接或刷新设备以清理旧映射 · ")+n.pendingMappingCleanup.join(", ")):""}
@@ -448,7 +498,7 @@ function ruleList(n,w,model) {
     const rules=n.scenario.rules;
     return `<div class="ns-heading"><div>${parentScene(n,w)}<h2>${w("Rules","规则")}</h2>${note(w("The first enabled match handles the request.","按优先级从上往下匹配，首条命中的启用规则处理请求。"))}</div>
         ${button("new",w("New rewrite rule","新建改写规则"),{primary:true})}</div>
-        ${state.parkedForm?`<div class="ns-undo">${button("continue",w("Continue editing ","继续编辑 ")+state.parkedForm.id)}</div>`:""}
+        ${draftButtons(w)}
         ${n.removedRule?`<div class="ns-undo" role="status">${html(n.removedRule)} · ${w("Removed","已移除")} ${button("undo",w("Undo","撤销移除"),{id:n.removedRule})}</div>`:""}
         <ol class="ns-list" data-order-kind="rules" data-order-key="${html(n.activeScenarioId)}">${rules.map((r,i)=>{
             const legacy=!!r.steps,hit=n.hits.find(h=>h.ruleId===r.id)?.count||0;
@@ -569,9 +619,15 @@ function enableRule(form,w) {
 function ruleForm(n,w,model) {
     const form=state.form,onlyLocal=form.action==="local";
     const {busyOperation}=state.feedback;
+    const blocked=!!busyOperation||model.busy;
     const commit=`<div class="ns-apply">${enableRule(form,w)}
-        <div class="ns-tools">${button("preview",w("Preview on history","预览历史匹配"),{disabled:!!busyOperation||model.busy})}
-            ${button("apply",w("Save rule","保存规则"),{primary:true,disabled:!!busyOperation||model.busy})}</div></div>`;
+        <div class="ns-tools">${form.draftKey?button("discard",w("Discard changes","放弃修改"),{disabled:blocked}):""}
+            ${form.detached?button("fork",w("Keep as a new disabled rule","另存为停用的新规则"),{disabled:blocked}):
+            button("preview",w("Preview on history","预览历史匹配"),{disabled:blocked})+
+            button("apply",w("Save rule","保存规则"),{primary:true,disabled:blocked})}</div></div>
+        ${form.detached?note(w("The original rule changed or was removed. You can still save a copy.","原规则已变更或移除，可将本次修改另存为副本。")):""}
+        ${state.discarding?`<div class="ns-confirm">${w("Discard these unsaved changes?","放弃本条规则未保存的修改？")}
+            ${button("keep",w("Keep editing","继续编辑"))}${button("discard-confirm",w("Discard changes","确认放弃"),{disabled:blocked})}</div>`:""}`;
     if(form.quickField) {
         const edit=form.edits[0];
         return `<div class="ns-quick"><header class="ns-heading"><div><span class="ns-quiet">${w(...targets[edit.target])}</span>
@@ -686,8 +742,16 @@ function scopePreview(n,w) {
     const count=preview.matchedIds.length, gateway=preview.gateway;
     const stale=gateway && ((gateway.origin||"")!==(n.upstream||n.baseUrl||"") || (gateway.upstream||"")!==(n.upstream||"")
         || preview.scenarioVersion!==undefined && preview.scenarioVersion!==n.scenarioVersion);
-    const inactive=n.gatewayScenarioId && n.gatewayScenarioId!==n.activeScenarioId;
+    const inactive=n.rulesEnabled===false || n.scenario.paused || !n.running || n.caseRules ||
+        n.gatewayScenarioId && n.gatewayScenarioId!==n.activeScenarioId;
     const routeNotes=stale?note(w("The rule group or gateway route changed. Preview again to refresh the winning rule.","规则组或网关地址已变更，请重新预览以查看当前命中规则。")):gateway?`<div class="ns-route-result"><h4>${inactive?w("If the gateway used this rule group","网关使用此规则组时的匹配预估"):w("Gateway selection after saving","保存后网关的选取结果")}</h4>
+        ${n.caseRules?note(w("A case currently controls the gateway.","当前网关由用例接管。")):
+            !n.running?note(w("The test gateway is stopped.","测试网关已停止。")):
+            n.rulesEnabled===false || n.scenario.paused && !n.gatewayRuleGroup ?
+                note(w("Manual mocking is off. ","手动模拟已关闭。")+(n.upstream ?
+                    w("Current requests go to ","当前请求会转发至 ")+n.upstream :
+                    w("No upstream is configured. The gateway returns 404.","未配置上游，网关返回 404。"))) :
+            inactive && n.gatewayRuleGroup ? note(w("Current manual group · ","当前手动模拟规则组 · ")+n.gatewayRuleGroup):""}
         ${note(gateway.origin?w("Match origin · ","匹配源地址 · ")+gateway.origin:w("Start the gateway or configure its upstream to calculate the destination URLs.","启动测试网关或配置上游后，可计算实际匹配的 URL。"))}
         ${gateway.origin?note(w("Destination URLs matching the pattern · ","按网关目标 URL 符合条件 · ")+gateway.gatewayMatches+" / "+preview.total+
             w(" · Draft selected by priority · "," · 按优先级将选中此规则 · ")+gateway.applicable):""}
@@ -708,11 +772,39 @@ function scopePreview(n,w) {
             return `<details id="ns-hit-${i}" ${i===0?"open":""}><summary><code>${html(item.request?.method||rec?.method)} ${html(item.request?.path||rec?.path)}</code></summary>
             ${route?`<p class="ns-route"><span>${w("Captured URL","采集 URL")}</span><code>${html(item.request.url)}</code></p>
             <p class="ns-route"><span>${w("Gateway match URL","网关匹配 URL")}</span><code>${html(route.url)}</code></p>
-            ${note(route.winner?w("Winning rule · ","优先命中 · ")+route.winner:w("No enabled rule wins this request.","此请求不会命中启用的规则。"))}
+            ${note(route.winner?(inactive?w("Projected winner · ","预计命中 · "):w("Winning rule · ","优先命中 · "))+route.winner:w("No enabled rule wins this request.","此请求不会命中启用的规则。"))}
             ${!route.matches&&item.historical?note(w("To match this path on the gateway, choose Path or update the URL pattern to its match URL.","如需在网关匹配此路径，可选择按路径匹配，或将 URL 匹配条件改为上方网关 URL。")):""}`:""}
             ${req||resp?note(w("Estimated edits on the retained exchange","以下改动按历史记录估算")):""}${req}${resp}${item.unavailable?note(w("Some fields were not retained in this exchange.","本条记录的部分字段未保留。")):""}
             ${!req&&!resp&&!item.unavailable&&item.historical!==false?note(w("No retained value changed in this example.","此样本中已保留的字段值没有变化。")):""}</details>`;
         }).join("")}</section>`;
+}
+function resendDestination(n,w,form,blocked) {
+    let route;
+    try { route=replayRoute(n,form.method,editedPath(form,"path",w)); }
+    catch { route={kind:"invalid"}; }
+    const mode=route.mode==="off"?w("Manual mocking is off","手动模拟已关闭"):
+        route.mode==="paused"?w("Manual mocking is paused","手动模拟已暂停"):
+        route.mode==="on"?w("Manual mocking · ","手动模拟 · ")+(n.scenario.name || w("Unnamed group","未命名规则组")):"";
+    const match=route.rule && w("Matched rule · ","命中规则 · ")+route.rule;
+    const destination={
+        stopped:w("Start the test gateway to send.","启动测试网关后即可发送。"),
+        case:w("A case controls the gateway. Wait for it to finish.","网关由用例接管，请等待用例运行结束。"),
+        loop:w("Change the upstream port before sending.","上游端口与网关相同，请先更改上游端口。"),
+        invalid:w("Check the request path and query parameters.","请核对请求路径和查询参数。"),
+        unmatched:w("No upstream. The gateway will return 404.","未配置上游，网关将返回 404。"),
+        missing:w("This rule needs an upstream. The gateway will return 503.","规则需要上游，网关将返回 503。"),
+        local:w("Local response only","仅返回本地模拟响应"),
+        upstream:w("Development upstream","将发往开发上游")+" · "+route.method+" "+n.upstream+route.pathname,
+    }[route.kind];
+    const confirm=route.confirm && state.confirmRoute===route.key;
+    if (!confirm) state.confirmRoute=undefined;
+    return `<div class="ns-apply"><div class="ns-destination" role="status">
+        ${mode?`<span class="ns-quiet">${html([mode,match].filter(Boolean).join(" · "))}</span>`:""}
+        <strong>${html(destination)}</strong>
+        ${confirm?note(w("This request may change upstream data. Check the destination before sending.","此次请求可能修改上游数据，请核对去向后确认发送。")):""}</div>
+        <div class="ns-tools">${confirm?button("cancel-send",w("Cancel","取消")):""}
+        ${button(confirm?"confirm-send":"send",confirm?w("Confirm and send once","确认发送一次"):route.confirm?w("Review before sending","核对后发送"):w("Send once","发送一次"),
+            {primary:true,disabled:!route.key||blocked})}</div></div>`;
 }
 function resendView(n,w,model,embedded) {
     const {replayId,busyOperation}=state.feedback;
@@ -732,8 +824,7 @@ function resendView(n,w,model,embedded) {
             <label class="ns-check"><input type="checkbox" id="ns-allowEmpty" data-ns="allowEmpty" ${f.allowEmpty?"checked":""}>${w("Send with empty body","使用空正文发送")}</label></div>`:""}
         ${note(w("Only retained content headers are copied. The gateway receives the edited request at the relative path above.","仅带入已保留的内容相关请求头。编辑后的请求会发往测试网关的上述相对路径。"))}</section>
         ${gatewayView(model,w,{replay:true})}
-        <div class="ns-apply"><span class="ns-quiet">${n.running?html(w("Rule group · ","规则组 · ")+n.scenario.name):w("Start the test gateway to send.","启动测试网关后即可发送。")}</span>
-        ${button("send",w("Send once","发送一次"),{primary:true,disabled:!n.running||!!busyOperation||model.busy})}</div>
+        ${resendDestination(n,w,f,!!busyOperation||model.busy)}
         ${result?`<div class="ns-result" role="status"><strong>HTTP ${html(result.status)}</strong><span>${html(result.method)} ${html(result.path)}</span>
         ${actionButton(w("View new exchange","查看新记录"),{attrs:{"data-net":"openExchange","data-id":result.id}})}
         ${rec&&!embedded?actionButton(w("Compare with original","与原请求对比"),{attrs:{"data-net":"compareReplay","data-id":result.id}}):""}</div>
@@ -744,21 +835,26 @@ export function studioView(model,w,{embedded=false,creating=false}={}) {
     const n=model.network;
     if(!creating && state.page!=="resend") resumeStudioRules(n);
     observeStudio(n);
+    if (!creating && state.page!=="resend") reconcileDrafts(n);
     state.words=w;
     const {busyOperation,noticeKind,notice}=state.feedback;
     const feedback=notice?`<div class="ns-message ${noticeKind==="error"?"error":""}" role="${noticeKind==="error"?"alert":"status"}">${html(Array.isArray(notice)?w(...notice):notice)}
         ${state.page==="rules"&&state.savedSourceId?returnExchange(n,state.savedSourceId,w):""}
         ${noticeKind==="error" && state.page==="rule" && state.form.existing?button("fork",w("Keep as new draft","保留为新规则草稿")):""}</div>`:"";
     if(creating)return `<section class="net-studio net-studio-compose">${ruleComposer(n,w,model,feedback)}</section>`;
-    const resume=state.parkedForm ? button("continue",w("Continue editing ","继续编辑 ")+state.parkedForm.id) : "";
+    const resume=draftButtons(w);
     if (embedded && state.page==="rules" && !feedback && !resume && !busyOperation) return "";
-    return `<section class="net-studio${embedded?" net-studio-inline":""}">${state.page==="rules"?feedback+(embedded?resume:ruleList(n,w,model)):state.page==="rule"?ruleForm(n,w,model):resendView(n,w,model,embedded)}
+    const editor=state.page==="rule" ? ruleForm(n,w,model) : "";
+    const form=busyOperation==="networkUpsertRule" ? `<fieldset class="ns-compose-fields" disabled>${editor}</fieldset>` : editor;
+    return `<section class="net-studio${embedded?" net-studio-inline":""}">${state.page==="rules"?feedback+(embedded?resume:ruleList(n,w,model)):state.page==="rule"?form:resendView(n,w,model,embedded)}
         ${busyOperation?`<p class="ns-note" role="status">${w("Working…","处理中…")}</p>`:""}
         ${state.page==="rules"?"":feedback}
         ${scopePreview(n,w)}</section>`;
 }
 function setError(error){state.feedback={notice:error.message,noticeKind:"error"};}
 function invalidate() {
+    retainRuleDraft();
+    state.confirmRoute=undefined;
     const f=state.feedback;
     if(!f.busyOperation){clearFeedback();return;}
     f.changedDuringRequest=true;f.notice=f.noticeKind=f.preview=f.replayId=undefined;
@@ -787,7 +883,9 @@ export function studioInput(el,render,send) {
     }
     const {notice,preview,replayId}=state.feedback;
     if(el.dataset.fe && el.dataset.prop) {
-        const studio=el.dataset.fe.startsWith("ns-") || state===composer && state.form?.sequence && el.dataset.fe.startsWith("ne-"),clear=studio && !!(notice||preview||replayId);
+        const studio=el.dataset.fe.startsWith("ns-") || state===composer && state.form?.sequence && el.dataset.fe.startsWith("ne-"),
+            clear=studio && !!(notice||preview||replayId||state.confirmRoute||el.dataset.fe==="ns-pathQuery"||
+                state.page==="rule" && state!==composer && !state.form.draftKey);
         if(studio){invalidate();if(el.dataset.fe==="ns-responseBody"&&state.form)state.form.fileName="";}
         const handled=fieldInput(el,render);
         if(handled && clear)render();
@@ -808,7 +906,8 @@ export function studioInput(el,render,send) {
     if(key==="renameRule" && state.rename){state.rename.name=el.value;return true;}
     if(key==="upstream"){gateway.upstream=el.value;gateway.notice=undefined;return true;}
     const i=el.dataset.index;
-    const hadFeedback=!!(preview||notice||replayId);
+    const hadFeedback=!!(preview||notice||replayId||state.confirmRoute||state.discarding||
+        state.page==="rule" && state!==composer && !state.form.draftKey);
     invalidate();
     const target=i==null?state.form:state.form.edits[Number(i)];
     if(key==="segmentKind"||key==="segmentValue"){
@@ -834,7 +933,7 @@ export function studioInput(el,render,send) {
     if(key==="target"&&target.target.endsWith("Body")&&target.op==="remove")target.op="set";
     if(key==="target"&&target.target.endsWith("Json")&&!["set","remove"].includes(target.op))target.op="set";
     if(key==="responseBody")target.fileName="";
-    if(defaultMethodChoices(key)||hadFeedback||(state===composer && ["pattern","newGroupName","enabled"].includes(key)))render();
+    if(defaultMethodChoices(key)||hadFeedback||key==="path"||(state===composer && ["pattern","newGroupName","enabled"].includes(key)))render();
     return true;
 }
 export function studioClick(el,model,send,render) {
@@ -859,19 +958,34 @@ export function studioClick(el,model,send,render) {
         case "server":send({type:"networkServer"});break;
         case "map":send({type:"networkMap"});break;
         case "rulesOff":send({type:"networkManualRulesOff"});break;
-        case "route":gateway.open=!gateway.open;gateway.upstream=n.upstream||"";gateway.notice=undefined;break;
+        case "route":
+            if (!gateway.revision) {gateway.open=!gateway.open;gateway.notice=undefined;}
+            break;
+        case "cancel-route":
+            if (!gateway.revision) {gateway.open=false;gateway.upstream=gateway.notice=undefined;}
+            break;
         case "save-route":
-            if(!gateway.revision){
+            if(!gateway.revision && !model.busy){
                 gateway.revision=crypto.randomUUID();gateway.notice=undefined;
-                send({type:"networkUpstream",origin:(gateway.upstream||"").trim(),revision:gateway.revision});
+                send({type:"networkUpstream",origin:(gateway.upstream??n.upstream??"").trim(),revision:gateway.revision});
             }
             break;
         case "new":openStudio("rule",n);break;
         case "expand":state.form.quickField=false;break;
         case "list":openStudio("rules",n);break;
-        case "continue":
-            if(state.parkedForm) {
-                clearFeedback();state.form=state.parkedForm;state.parkedForm=undefined;state.page="rule";
+        case "continue":{
+            const form=state.drafts?.get(id);
+            if(!busyOperation && form && form.owner.scenarioId===n.activeScenarioId) {
+                clearFeedback();state.form=form;state.discarding=false;state.page="rule";
+            }
+            break;
+        }
+        case "discard":state.discarding=true;break;
+        case "keep":state.discarding=false;break;
+        case "discard-confirm":
+            if(state.discarding && !model.busy && !busyOperation) {
+                state.drafts?.delete(state.form.draftKey);
+                openStudio("rules",n);
             }
             break;
         case "edit":{const rule=n.scenario.rules.find(r=>r.id===id);if(rule?.match)openStudio("rule",n,undefined,rule);break;}
@@ -888,7 +1002,7 @@ export function studioClick(el,model,send,render) {
             queueMicrotask(()=>{const field=document.getElementById("ns-rename-rule");field?.focus();field?.select();});break;}
         case "rename-cancel":state.rename=undefined;break;
         case "fork":state.form.id=draftId(n,state.form.id+w(" copy"," 副本"));state.form.existing=false;state.form.enabled=false;
-            state.form.owner={scenarioId:n.activeScenarioId,originalRule:null};clearFeedback();break;
+            state.form.owner={scenarioId:n.activeScenarioId,originalRule:null};state.form.detached=false;retainRuleDraft();clearFeedback();break;
         case "remove":state.removeId=id;break;
         case "remove-cancel":state.removeId=undefined;break;
         case "add-segment":case "remove-segment":{
@@ -902,7 +1016,7 @@ export function studioClick(el,model,send,render) {
         case "add-edit":invalidate();state.form.edits.push(emptyEdit());break;
         case "remove-edit":invalidate();state.form.edits.splice(Number(el.dataset.index),1);break;
         case "preview":case "apply":{
-            if(busyOperation || (state===composer && state.form.owner.scenarioId!==n.activeScenarioId))break;
+            if(busyOperation || model.busy || state.form.detached || state.form.owner.scenarioId!==n.activeScenarioId)break;
             const rule=toRule(state.form,w);
             if(key==="apply"&&!state.form.existing&&n.scenario.rules.some(r=>r.id===rule.id))
                 throw new Error(w("A rule with this name already exists. Choose another name.","已存在同名规则，请使用其他名称。"));
@@ -912,7 +1026,18 @@ export function studioClick(el,model,send,render) {
             request(send,key==="apply"?"networkUpsertRule":"networkPreviewRule",{rule,...state.form.owner,
                 ...(newGroupName && {newGroupName}),...(key==="preview"&&state.form.seedId&&{seedId:state.form.seedId})});break;
         }
-        case "send":if(!busyOperation&&n.running)request(send,"networkReplay",{request:toReplay(state.form,w)});break;
+        case "cancel-send":state.confirmRoute=undefined;break;
+        case "send":case "confirm-send":{
+            if(model.busy||busyOperation||!n.running||state.page!=="resend")break;
+            const draft=toReplay(state.form,w);
+            const route=replayRoute(n,draft.method,draft.path);
+            if(!route.key)break;
+            const confirmed=key==="confirm-send" && state.confirmRoute===route.key;
+            if(route.confirm && !confirmed){state.confirmRoute=route.key;break;}
+            if(key==="confirm-send" && !confirmed)break;
+            state.confirmRoute=undefined;
+            request(send,"networkReplay",{request:draft,routeKey:route.key,confirmed});break;
+        }
         }
     } catch(err){
         setError(err);

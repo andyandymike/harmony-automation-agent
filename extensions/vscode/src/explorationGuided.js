@@ -1,6 +1,6 @@
 "use strict";
 
-const { prepareFlow, modelJson } = require("./explorationFlow");
+const { prepareFlow, modelJson, isStable } = require("./explorationFlow");
 const {prepareCaseFlow,timelineSteps,timelinePrefix} = require("./caseExplorationTimeline");
 
 const mutations = new Set(["press", "fill", "scroll", "back", "open"]);
@@ -264,6 +264,41 @@ function availableEntries(ctx, next) {
         entry.command!=="back" && !sameAction(entry,next));
 }
 
+// Reproduce only the linear portion that reached this specific assertion. The case
+// may have further actions after the failure, including steps that were never run.
+function prefixRegression(ctx, prefix, failure, receipts) {
+    const unavailable = reason => ({recheckUnavailable:reason});
+    if (failure.kind==="precondition" || failure.path?.startsWith("preconditions[")) return unavailable("precondition");
+    if (!isStable(failure.selector) || failure.locatorFailure || !failure.property ||
+        failure.actual == null || failure.expected == null) return unavailable("locator");
+    const path = /^(steps|goals)\[(\d+)\]$/.exec(failure.path);
+    if (!path || failure.status!=="failed") return unavailable("path");
+    const index = Number(path[2]), plan = structuredClone(prefix);
+    if (path[1]==="steps") {
+        const step = plan.steps[index];
+        if (!step?.assert && step?.command!=="wait" && !step?.input?.expect) return unavailable("path");
+        plan.steps = plan.steps.slice(0,index+1);
+        delete plan.goals;
+    } else {
+        if (!plan.goals?.[index]) return unavailable("path");
+        plan.goals = plan.goals.slice(0,index+1);
+    }
+    if (!ctx.isRepeatable(plan)) return unavailable("action");
+    if (plan.steps.some((step,i)=>mutations.has(step.command) && !receipts.some(row=>
+        row.path==="steps["+i+"]" && row.command===step.command && row.dispatched==="acknowledged"))) {
+        return unavailable("action");
+    }
+    if (plan.steps.some(step => step.input?.target && !isStable(step.input.target) ||
+        step.assert && !isStable(step.assert.selector))) return unavailable("locator");
+    const initial = ctx.report.pages?.flatMap(page=>page.states).find(state=>state.id===ctx.report.initialStateId);
+    if (!plan.preconditions?.length && (!initial?.complete || !initial.entries.some(entry=>entry.input?.target))) {
+        return unavailable("start");
+    }
+    try {
+        return {plan:ctx.scopePlan ? ctx.scopePlan(plan) : plan, regressionPath:failure.path};
+    } catch { return unavailable("action"); }
+}
+
 async function runFork(ctx) {
     const {report,local}=ctx, plan=report.plan;
     report.routeMode="fork";
@@ -304,7 +339,7 @@ async function runFork(ctx) {
         base.reason=[failure?.path,failure?.error || record.error || local("The script did not reach the starting position.","脚本没有到达分叉起点。")].filter(Boolean).join(" · ");
         ctx.finding({kind:base.status==="failed"?"failure":"blocked",title:base.reason,branchId:base.id,stepId:record.id,
             ...(base.status==="failed" && {expected:failure.expected,actual:failure.actual,selector:failure.selector,
-                property:failure.property,receiptPath:failure.path})});
+                property:failure.property,receiptPath:failure.path,...prefixRegression(ctx,prefix,failure,record.receipts)})});
         await ctx.sync();
         return ctx.stop("blocked",base.reason);
     }

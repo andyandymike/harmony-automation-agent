@@ -35,7 +35,7 @@ export function workflowDebugView(model,language,t) {
         ${rows.length>1 ? action("allBreaks",selectAllLabel(w,rows.every((_,i)=>selected.has(i))),off(model.busy)) : ""}
         <div>${rows.map((row,i)=>`<label><input type="checkbox" data-debug-break="${i}" ${selected.has(i) ? "checked" : ""}>
             ${i+1}. ${escape([t[row.kind] || row.kind,row.detail].filter(Boolean).join(" · "))}</label>`).join("")}</div>
-        ${action("start",w("Start debugging","开始调试"),off(model.busy || !model.devices.includes(model.device)))}</details>`;
+        ${action("start",w("Start debugging","开始调试"),off(model.busy || model.deviceDisconnected || !model.devices.includes(model.device)))}</details>`;
 }
 
 export function evidenceExport(model,language,source,stepId) {

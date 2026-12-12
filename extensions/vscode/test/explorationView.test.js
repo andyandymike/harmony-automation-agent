@@ -80,6 +80,47 @@ test("selecting guided mode waits for an explicit source and a disconnected phon
     assert.equal(messages.length,1);
 });
 
+test("disconnected exploration and recording drafts explain unavailable actions while history remains usable",async()=>{
+    const view=await loadView(),t=messagesFor("zh-CN");
+    const model={device:"demo",devices:["demo"],deviceDisconnected:true,cases:[{name:"Menu",uri:"file:///menu"}],
+        explorationFlow:{id:"entry",name:"Menu",sourceUri:"file:///menu",digest:"abcd123456789",
+            plan:{version:"1",steps:[{command:"back"}]},checkpoints:[{index:0,label:"返回"}],defaultCheckpoints:[0]}};
+    const render=()=>view.explorationView(model,t,undefined,"zh-CN");
+    const sent=[];
+    assert.match(render(),/源文件版本 · abcd1234/);
+    assert.match(render(),/data-x="start"[^>]* disabled/);
+    assert.match(render(),/会话已断开/);
+    view.exploreClick({dataset:{x:"flow",id:"file:///menu"}},model,m=>sent.push(m),render,t);
+    assert.deepEqual(sent,[{type:"explorationFlow",source:"reload",flowId:"entry"}]);
+    const finding={kind:"failure",title:"menu",id:"failure",canRecheck:true,plan:model.explorationFlow.plan,branchId:"prefix"};
+    model.exploration={id:"held",mode:"flow",routeMode:"fork",device:"demo",status:"paused",
+        steps:[],pages:[],branches:[{id:"prefix",kind:"prefix",status:"failed"}],findings:[finding,{id:"r",kind:"review",title:"Review"}]};
+    assert.match(render(),/data-x="resume"[^>]* disabled/);
+    model.exploration.status="blocked";
+    assert.match(render(),/data-x="recheck"[^>]* disabled/);
+    assert.match(render(),/data-x="save" data-id="failure">保存为回归流程/);
+    model.deviceDisconnected=false;
+    assert.match(render(),/data-x="recheck" data-id="failure">独立复测/);
+    model.busy=true;model.explorationRetest="failure";
+    assert.match(render(),/停止复测[^]*正在原设备上独立复测/);
+    model.explorationStopping=true;
+    assert.match(render(),/data-x="stop" disabled>停止复测/);
+    model.busy=model.explorationStopping=false;model.explorationRetest=undefined;
+    finding.canRecheck=false;finding.recheckUnavailable="action";delete finding.plan;
+    assert.doesNotMatch(render(),/data-x="(?:save|recheck)"/);
+    assert.match(render(),/该路径包含无法自动重复的操作/);
+    model.draft={location:"preview"};model.recording=true;
+    model.explorationHistory=[model.exploration];
+    view.exploreClick({dataset:{x:"tab",id:"findings"}},model,()=>{},render,t);
+    assert.match(render(),/正在录制/);
+    assert.match(render(),/data-x="note" data-id="r">保存备注/);
+    assert.match(render(),/data-x="report" data-id="held">/);
+    model.recording=false;
+    assert.match(render(),/保存或放弃录制草稿/);
+    view.exploreClick({dataset:{x:"returnToTests"}},model,m=>sent.push(m),render,t);
+    assert.deepEqual(sent.at(-1),{type:"workspaceTab",view:"recordings"});
+});
+
 test("a report counts independent retests, gates device actions and preserves editable review notes", async () => {
     const view = await loadView(), t = messagesFor("zh-CN");
     const failure = {id: "f", title: "计数器", kind: "failure", canRecheck: true};

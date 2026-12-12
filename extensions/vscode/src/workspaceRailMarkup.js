@@ -10,6 +10,11 @@ function workspaceRailMarkup(icon) {
                             <button type="button" id="task-stop" class="rail-button" hidden>${icon("stop")}<span></span></button></div>
                     </div>
                 </form>
+                <p id="task-reason" role="status" hidden></p>
+                <section id="task-pending" aria-labelledby="task-pending-title" hidden>
+                    <h3 id="task-pending-title"></h3>
+                    <div id="task-pending-list"></div>
+                </section>
                 <section id="task-output" aria-labelledby="result-title" hidden>
                     <header><h3 id="result-title"></h3><span id="task-status" role="status"></span></header>
                     <p id="result-goal"></p><ol id="task-steps"></ol>

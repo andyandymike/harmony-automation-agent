@@ -1,6 +1,7 @@
 import { vscode } from "./bridge.js";
 import { updateWorkspaceRail } from "./workspaceRail.js";
 import { installLiveGestures } from "./liveGestures.js";
+import { deviceConnection } from "./recordingWorkspace.js";
 
 const byId = id => document.getElementById(id);
 const postLive = message => vscode.postMessage({ ...message, channel: "live" });
@@ -21,7 +22,8 @@ const isControlRecording = () => state?.recording && state.draftLocation === "pr
     state.draftFormat === "controls" && !state.draftAutomatic;
 
 function canTouch() {
-    return frame?.epoch === state?.epoch && state?.streaming && !state.picking && !state.busy && !sending &&
+    return frame?.epoch === state?.epoch && state?.streaming && !state.disconnected && !state.error &&
+        !state.picking && !state.busy && !sending &&
         (!state.draftLocation || (state.recording && state.draftLocation !== "phone"));
 }
 
@@ -47,8 +49,30 @@ function updateKeyboard() {
     sendText.disabled = !editable || !textField.value;
 }
 
-const canOfferRecording = () => state?.tool==="recordings" && !state.disconnected && !state.caseEditing && !state.draftLocation && !state.recording;
+const canOfferRecording = () => state?.tool==="recordings" && state.connected && !state.disconnected &&
+    !state.error && !state.caseEditing && !state.draftLocation && !state.recording;
 const connectionAction = () => state.disconnected || state.error ? "reconnect" : "disconnect";
+
+function updateEmpty(connectionState) {
+    const {kind,title,detail} = connectionState;
+    const t=state.text;
+    const empty=byId("empty"), retry=byId("empty-retry"), settings=byId("empty-settings"), choose=byId("empty-choose");
+    empty.hidden = Boolean(frame || state.picking);
+    empty.dataset.offline = String(kind==="offline");
+    byId("live-preview").dataset.stage = state.picking ? "snapshot" : kind;
+    if (empty.hidden) return;
+    if (byId("empty-title").textContent!==title) byId("empty-title").textContent = title;
+    if (byId("empty-detail").textContent!==detail) byId("empty-detail").textContent = detail;
+    retry.hidden = !["setup","offline"].includes(kind);
+    retry.textContent = t.stationRetry;
+    retry.disabled = Boolean(state.busy || state.discovering);
+    settings.hidden = kind!=="setup";
+    settings.textContent = state.runtimeError ? t.selectProjectRuntime : t.stationSetup;
+    settings.disabled = Boolean(state.busy && state.runtimeError);
+    choose.hidden = kind!=="select";
+    choose.textContent = t.stationPickDevice;
+    choose.disabled = Boolean(state.busy || state.draftLocation || state.captureActive);
+}
 
 function status() {
     const t = state.text;
@@ -56,16 +80,13 @@ function status() {
     const recordingHere = state.recording && state.draftLocation !== "phone";
     const recordingControls = isControlRecording();
     const waiting = frame ? t.liveRefreshing : t.liveConnecting;
-    status.textContent = state.disconnected ? t.liveDisconnected : state.picking ? t.stationFrozenScreen : state.error ? t.liveUnavailable :
-        !state.connected ? t.stationNoSignal : frame?.epoch !== state.epoch ? waiting :
+    const device = deviceConnection(state,t);
+    status.textContent = state.picking ? t.stationFrozenScreen : device.kind!=="connected" ? device.status :
+        frame?.epoch !== state.epoch ? waiting :
         state.recording && state.draftLocation === "phone" ? t.recordPhoneActive :
         !canTouch() && !sending ? t.liveViewOnly : t.liveOn;
     status.dataset.live = String(Boolean(frame && frame.epoch === state.epoch && state.streaming && !state.picking));
-    byId("empty").hidden = Boolean(frame || state.picking);
-    byId("empty-title").textContent = state.disconnected ? t.liveDisconnected : state.error ? t.liveUnavailable :
-        state.connected ? t.liveConnecting : t.stationWaitingScreen;
-    byId("empty-detail").textContent = state.error || (!state.connected && !state.disconnected ? t.stationConnectCable : "");
-    byId("empty").dataset.offline = String(!state.connected && !state.error);
+    updateEmpty(device);
     screenCanvas.hidden = !frame || state.picking;
     screenCanvas.dataset.touch = String(Boolean(canTouch()));
     const disabled = !canTouch();
@@ -75,7 +96,7 @@ function status() {
         button.title = coordinateOnly ? t.recordingGestureOnly : button.id === "recents" ? t.stationRecentsHelp : "";
     }
     keyboard.disabled = disabled && textForm.hidden;
-    byId("phone-controls").hidden = !state.connected || state.disconnected || state.casePicking;
+    byId("phone-controls").hidden = !state.connected || state.disconnected || state.picking || Boolean(state.error);
     updateKeyboard();
     byId("phone-text-help").textContent = recordingControls ? t.stationControlTextHelp :
         recordingHere ? t.stationRecordedTextHelp : t.stationPhoneTextHelp;
@@ -92,7 +113,8 @@ function status() {
     notice.hidden = !state.recording || !notice.textContent || state.casePicking;
     byId("preview-actions").hidden = state.casePicking;
     const reconnect = connectionAction()==="reconnect";
-    connection.disabled = !state.connected || state.busy || (state.recording && !reconnect);
+    connection.disabled = !state.connected || state.busy || ((state.recording || state.captureActive) && !reconnect);
+    connection.title = state.captureActive && !reconnect ? t.stationCaptureLock : "";
     buttonText(connection.id, reconnect ? t.liveReconnect : t.liveDisconnect);
     byId("live-preview").dataset.connected = String(state.connected);
     byId("live-preview").dataset.disconnected = String(Boolean(state.disconnected));
@@ -121,7 +143,7 @@ function update(message) {
     const screenChanged = epochChanged || state?.picking !== message.picking ||
         state?.disconnected !== message.disconnected || state?.recording !== message.recording || state?.draftLocation !== message.draftLocation ||
         state?.draftFormat !== message.draftFormat;
-    if (!message.connected || message.disconnected) frame = undefined;
+    if (!message.connected || message.disconnected || message.error) frame = undefined;
     if (epochChanged) {
         const keepFrame = state?.device === message.device && !message.error && (state?.picking || message.picking);
         if (!keepFrame) frame = undefined;
@@ -160,7 +182,7 @@ async function draw(message) {
     if (!state?.streaming || state.epoch !== message.epoch) return;
     try {
         const bitmap = await createImageBitmap(new Blob([message.data], { type: message.mime }));
-        if (state.epoch !== message.epoch) { bitmap.close(); return; }
+        if (!state.streaming || state.epoch !== message.epoch) { bitmap.close(); return; }
         if (screenCanvas.width !== bitmap.width || screenCanvas.height !== bitmap.height) {
             screenCanvas.width = bitmap.width;
             screenCanvas.height = bitmap.height;
@@ -266,6 +288,14 @@ textForm.addEventListener("submit", async event => {
 connection.addEventListener("click", () => {
     const type = connectionAction();
     void afterGestures(() => postLive({type,epoch:state.epoch}));
+});
+byId("empty-retry").addEventListener("click", () => postLive({type:"refresh"}));
+byId("empty-settings").addEventListener("click", () => vscode.postMessage({type:state.runtimeError ? "projectRuntime" : "settings"}));
+byId("empty-choose").addEventListener("click", () => {
+    const picker=document.querySelector('select[data-field="device"]');
+    if (!picker || picker.disabled) return;
+    picker.focus();
+    try { picker.showPicker?.(); } catch { /* Native pickers may be unavailable in a Webview. Focus still works. */ }
 });
 byId("preview-zoom").addEventListener("click", () => setPreviewExpanded(byId("live-preview").dataset.expanded !== "true"));
 byId("record").addEventListener("click", () => void afterGestures(() => {

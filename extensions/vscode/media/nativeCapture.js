@@ -18,7 +18,7 @@ function updateClock() {
 }
 export function nativeCaptureStatus(n,w,model) {
     const c=n.capture;
-    const connected=model.devices.includes(model.device);
+    const connected=!model.deviceDisconnected && model.devices.includes(model.device);
     const active=Boolean(n.capturing),sameDevice=c?.device===model.device;
     const timed=c?.mode==="timed",recording=c?.status==="recording";
     const canStop=active && recording && c.mode==="manual";
@@ -41,6 +41,7 @@ export function nativeCaptureStatus(n,w,model) {
         w("Operate the app during capture to generate a Network Kit request.","请在采集期间操作应用，触发 Network Kit 请求。"):
         c?.status==="timedOnly"?w("Set a duration in More capture options.","请在「更多采集选项」设置时长。"):
         c?.status==="finished"&&c.count>0?html(c.count)+" HTTP":"";
+    const fallback=c?.status==="timedOnly" && sameDevice && c.bundle;
     const issue=c && !active && (c.status!=="finished" || deviceEnded || c.unreadable);
     const details=c && [c.bundle,!sameDevice && c.device].filter(Boolean).join(" · ");
     const previous=c?.status==="finished" && !active && !issue ?
@@ -60,11 +61,11 @@ export function nativeCaptureStatus(n,w,model) {
     const options=!active && connected ? `<details id="network-native-options" class="net-native-options">
         <summary>${w("More capture options","更多采集选项")}</summary><div class="net-native-options-menu">
             ${button("nativeChoose",w("Capture another app","采集其他 App"),{quiet:true,disabled:model.busy})}
-            ${button("nativeTimed",w("Timed capture","定时采集"),{quiet:true,disabled:model.busy})}
+            ${button("nativeTimed",w("Timed capture","定时采集")+(fallback?" · "+fallback:""),{id:fallback?c.id:undefined,quiet:true,disabled:model.busy})}
         </div></details>` : "";
     return `<section id="network-native-status" class="net-native" data-capturing="${active}" data-recording="${active && recording}" aria-labelledby="net-native-title">
         <div class="net-native-bar"><div class="net-native-context"><strong id="net-native-title">${w("Native HTTP","原生 HTTP")}</strong>
-            <span class="net-native-app" title="${html(active ? [c?.device,app].filter(Boolean).join(" · ") : model.device)}">${html(connected || active ? target : w("Connect a phone","请连接手机"))}</span>
+            <span class="net-native-app" title="${html(active ? [c?.device,app].filter(Boolean).join(" · ") : model.device)}">${html(connected || active ? target : model.deviceDisconnected ? w("Reconnect the phone","请重新连接手机") : w("Connect a phone","请连接手机"))}</span>
             ${active ? `<span id="network-native-phase" tabindex="-1" role="status">${labels[c?.status] || labels.starting}</span>` : ""}${clock}
         </div><div class="net-native-actions">${result}${mainAction}${options}</div></div>
         ${recording ? `<p class="net-native-note">${w("This capture’s requests will appear when capture ends.","结束采集后显示本次请求。")}</p>` : ""}${notice}</section>`;

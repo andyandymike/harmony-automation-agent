@@ -129,6 +129,197 @@ function openWorkbench(agent, recorder = {}, display, selectedPlan, runs = [], c
     };
 }
 
+test("changing runtimes after disconnect does not re-open the preview or read a phone automatically",async t=>{
+    const {ProjectRuntime}=require("../src/projectRuntime");
+    let runtimeName="first";
+    t.mock.method(ProjectRuntime.prototype,"evaluate",()=>({kind:"settings",name:runtimeName}));
+    const calls=[];
+    const bench=openWorkbench(async command=>{
+        calls.push(command);
+        if (command==="devices") return {devices:[{id:"phone"}]};
+        if (command==="start") return {observation:{frameId:"connected",nodes:[]}};
+        if (command==="screenshot") return {path:bench.screenshotPath("captured.png")};
+        return {};
+    });
+    t.after(()=>bench.deactivate());
+    const latest=()=>bench.live.messages.findLast(message=>message.type==="state");
+    await bench.live.send({type:"ready"});
+    await bench.send("workspaceTab",{view:"inspect"});
+    await bench.send("elementMode",{picking:false});
+    await bench.live.send({type:"disconnect",epoch:latest().epoch});
+    assert.equal(bench.state.deviceDisconnected,true);
+    calls.length=0;
+    runtimeName="second";
+    await bench.send("devices");
+    assert.equal(bench.state.runtimeName,"second");
+    assert.equal(bench.state.device,"phone");
+    assert.equal(bench.state.deviceDisconnected,true);
+    assert.equal(latest().streaming,false);
+    assert.deepEqual(calls,["devices"]);
+    await bench.live.send({type:"reconnect",epoch:latest().epoch});
+    assert.deepEqual(calls,["devices","start"]);
+    assert.equal(latest().streaming,true);
+});
+
+test("an unplugged phone retains its recording and watches but loses stale controls and cannot be sampled",async t=>{
+    let devices=["A"];
+    const calls=[];
+    const bench=openWorkbench(async command=>{
+        calls.push(command);
+        if (command==="devices") return {devices:devices.map(id=>({id}))};
+        if (command==="start") return {observation:{frameId:"first",quality:{complete:true},
+            nodes:[{ref:"@item",id:"item",clickable:true,visible:true}]}};
+        if (command==="screenshot") return {path:bench.screenshotPath("captured.png")};
+        return {};
+    });
+    t.after(()=>bench.deactivate());
+    await bench.live.send({type:"ready"});
+    await bench.send("startRecord",{location:"preview",stepFormat:"coordinates"});
+    await bench.send("workspaceTab",{view:"inspect"});
+    await bench.send("elementMode",{picking:false});
+    await bench.send("elementWatch",{frameId:"first",locator:{id:"item"},property:"visible"});
+    await bench.send("screenshot");
+    assert.ok(bench.state.page && bench.state.elements.picture && bench.state.liveImage);
+    const draft=bench.state.draft;
+    devices=["B"];
+    calls.length=0;
+    await bench.send("devices");
+    assert.equal(bench.state.device,"A");
+    assert.deepEqual(bench.state.draft,draft);
+    assert.equal(bench.state.page,undefined);
+    assert.equal(bench.state.liveImage,undefined);
+    assert.equal(bench.state.elements.picture,undefined);
+    assert.equal(bench.state.elements.watches.length,1);
+    await bench.send("elementSample");
+    await bench.send("elementMode",{picking:true});
+    assert.equal(bench.state.elements.picking,false);
+    assert.deepEqual(calls,["devices"]);
+    devices=["A"];
+    await bench.send("devices");
+    await bench.send("elementSample");
+    assert.deepEqual(calls,["devices","devices","start"]);
+    assert.equal(bench.state.page.frameId,"first");
+    assert.deepEqual(bench.state.draft,draft);
+});
+
+function assistantWorkbench(t) {
+    const fs = require("node:fs/promises");
+    const {pathToFileURL,fileURLToPath} = require("node:url");
+    const folder = mkdtempSync(path.join(workbenchFixtures,"assistant-"));
+    const uri = file=>({scheme:"file",fsPath:file,path:file.replaceAll("\\","/"),toString:()=>pathToFileURL(file).href});
+    const screen = id=>({frameId:id, quality:{complete:true}, nodes:[{
+        ref:"@"+id,id,text:id,type:"Button",visible:true,clickable:true,enabled:true,bundleName:"fixture.app"}]});
+    const calls=[], decisions=[];
+    const bench=openWorkbench(async command=>{
+        calls.push(command);
+        if (command==="devices") return {devices:[{id:"one"},{id:"two"}]};
+        if (command==="observe") return screen("menu");
+        if (command==="press") return {action:{dispatched:"acknowledged"},observation:screen("language")};
+        return {};
+    },{},undefined,undefined,[],v=>{
+        v.Uri.file=uri;
+        v.Uri.parse=value=>uri(fileURLToPath(value));
+        v.window.showOpenDialog=async()=>[uri(folder)];
+        v.window.showSaveDialog=async()=>uri(path.join(folder,"assistant.json"));
+        v.window.showInputBox=async()=>"Assistant case";
+        v.workspace.fs.readFile=file=>fs.readFile(file.fsPath);
+        v.workspace.fs.writeFile=(file,data)=>fs.writeFile(file.fsPath,data);
+        v.workspace.openTextDocument=async file=>({getText:()=>require("node:fs").readFileSync(file.fsPath,"utf8")});
+        v.LanguageModelChatMessage={User:text=>text};
+        v.CancellationTokenSource=class { cancel() {} dispose() {} };
+        v.lm={selectChatModels:async()=>[{async sendRequest() {
+            const item=decisions.shift();
+            if (typeof item==="function") return item();
+            assert.ok(item,"Unexpected model request");
+            return {text:[JSON.stringify(item)]};
+        }}]};
+    });
+    t.after(()=>bench.deactivate());
+    const start=async()=>{
+        await bench.live.send({type:"ready"});
+        await bench.send("workspaceTab",{view:"exploration"});
+        await bench.send("device",{device:"one"});
+    };
+    const latest=()=>bench.live.messages.findLast(message=>message.type==="state");
+    const task=async goal=>{
+        decisions.push({action:"press",node:1},{action:"done",text:"Opened"});
+        await bench.live.send({type:"phoneTask",device:"one",goal});
+        assert.equal(latest().task.canSave,true,latest().task.answer);
+        return latest().task.id;
+    };
+    return {bench,latest,start,task,decisions,calls};
+}
+
+test("assistant tasks save as control workflows with both boundaries through recording and case review",async t=>{
+    const {bench,start,task}=assistantWorkbench(t);
+    await start();
+    const checks={startRef:"@menu",goalRef:"@language",property:"text",expected:"language"};
+    const read=async()=>JSON.parse(await require("node:fs/promises").readFile(require("node:url").fileURLToPath(bench.state.plan.uri),"utf8"));
+    for (const entry of ["savePlan","caseReview"]) {
+        await bench.send("workspaceTab",{view:"exploration"});
+        const id=await task("Open the menu");
+        await bench.live.send({type:"reviewTask",id,device:"one"});
+        assert.equal(bench.state.draft.stepFormat,"controls");
+        assert.equal(bench.state.draft.location,"ai");
+        assert.equal(bench.state.draft.originAI,true);
+        await bench.send(entry,checks);
+        if (entry==="caseReview") {
+            assert.equal(bench.state.caseReview.coordinates,false);
+            assert.equal(bench.state.caseReview.source,"exploration");
+            await bench.send("caseSave",{id:bench.state.caseReview.id});
+        }
+        assert.equal(bench.state.error,"");
+        assert.equal(bench.state.draft,undefined);
+        const plan=await read();
+        assert.equal(require("../src/pytestCase").readiness(plan),undefined);
+        assert.equal(bench.state.planSummary.hasGoal,true);
+        assert.deepEqual(plan.steps,[{command:"press",input:{target:{bundleName:"fixture.app",id:"menu"}}}]);
+        assert.equal(plan.preconditions[0].selector.id,"menu");
+        assert.deepEqual(plan.goals[0],{selector:{bundleName:"fixture.app",id:"language"},property:"text",equals:"language"});
+    }
+});
+
+test("read-only, failed, cancelled and other-phone tasks preserve pending assistant drafts without reusing them",async t=>{
+    const {bench,latest,start,task,decisions,calls}=assistantWorkbench(t);
+    await start();
+    await bench.live.send({type:"disconnect",epoch:latest().epoch});
+    assert.equal(bench.state.deviceDisconnected,true);
+    const before=calls.length;
+    await bench.live.send({type:"phoneTask",device:"one",goal:"Open the menu"});
+    await bench.live.send({type:"phoneTask",device:"one",readOnly:true});
+    await bench.send("explorationStart",{mode:"free"});
+    assert.equal(calls.length,before);
+    await bench.live.send({type:"reconnect",epoch:latest().epoch});
+    const first=await task("First");
+    decisions.push({action:"done",text:"Screen summary"});
+    await bench.live.send({type:"phoneTask",readOnly:true});
+    assert.equal(latest().task.canSave,false);
+    assert.deepEqual(latest().task.pending,[{id:first,goal:"First",count:1}]);
+    decisions.push(()=>{throw new Error("Unavailable model");});
+    await bench.live.send({type:"phoneTask",goal:"Fail"});
+    assert.equal(latest().task.status,"error");
+    const started=latch();
+    decisions.push(()=>{started.resolve();return new Promise(()=>{});});
+    const pending=bench.live.send({type:"phoneTask",goal:"Cancel"});
+    await started.promise;
+    await bench.live.send({type:"cancelAI"});
+    await pending;
+    assert.equal(latest().task.status,"cancelled");
+    assert.equal(latest().task.pending[0].id,first);
+    await task("Second");
+    await bench.send("device",{device:"two"});
+    assert.equal(latest().task,undefined);
+    await bench.live.send({type:"reviewTask",device:"two",id:first});
+    assert.equal(bench.state.draft,undefined);
+    await bench.send("device",{device:"one"});
+    assert.equal(latest().task.pending[0].id,first);
+    await bench.live.send({type:"reviewTask",device:"one",id:first});
+    assert.equal(bench.state.draft.goal,"First");
+    assert.equal(latest().task.pending.length,0);
+    assert.equal(latest().task.canSave,true);
+    assert.equal(calls.filter(item=>item==="press").length,2);
+});
+
 test("opening a local workflow does not wait for startup case indexing or phone detection", async () => {
     const discovery = latch(), index = latch(), probeStarted = latch(), indexStarted = latch();
     const plan = { version: "1", steps: [{ command: "back", input: {} }] };
@@ -738,6 +929,162 @@ test("a running BDD case follows durable receipts while switching tools", async 
     assert.deepEqual(bench.state.run.steps.map(step=>step.status),["passed","completed","failed"]);
 });
 
+test("stopping a control run or closing a mixed replay freezes confirmed and uncertain steps without retrying", {timeout:12000},async t=>{
+    const condition={selector:{id:"title"},property:"visible",equals:true};
+    const press={command:"press",input:{target:{id:"checkout"}}};
+    const gesture={command:"deviceGesture",input:{kind:"click",x:5,y:6}};
+    for (const mixed of [false,true]) {
+        const plan={version:"1",steps:[press,mixed?gesture:press,press],
+            ...(!mixed && {preconditions:[condition],goals:[condition]})};
+        const started=latch(), commands=[];
+        const folder=mkdtempSync(path.join(workbenchFixtures,"interrupt-"));
+        let signal;
+        const bench=openWorkbench(async (command,input,options)=>{
+            commands.push(command);
+            if (command==="devices") return {devices:[{id:"fixture"}]};
+            if (command==="schema") return {"x-harmony-plan-features":["deviceGesture"]};
+            if (["start","detach"].includes(command)) return {};
+            assert.equal(command,mixed?"run":"execute");
+            const directory=path.join(folder,"runs",input.run_id);
+            await mkdir(directory,{recursive:true});
+            await writeFile(path.join(directory,"run.json"),JSON.stringify({
+                schema:"harmony-run/1",runId:input.run_id,status:"running",frames:[],
+                receipts:[{path:"steps[0]",kind:"command",command:"press",status:"completed"}],
+                activeStep:{path:"steps[1]",kind:"command",command:plan.steps[1].command,basisFrameId:"pending"}
+            }));
+            signal=options.signal;
+            started.resolve();
+            return new Promise((resolve,reject)=>signal.addEventListener("abort",()=>reject(signal.reason),{once:true}));
+        },{},undefined,{name:"Shop",uri:"file:///shop.json"},[],vscode=>{
+            vscode.workspace.getConfiguration=()=>({get:(key,fallback)=>key==="stateDir"?folder:fallback});
+            vscode.workspace.openTextDocument=async()=>({getText:()=>JSON.stringify(plan)});
+        });
+        t.after(()=>bench.deactivate());
+        await bench.send("ready");
+        const running=bench.send("run");
+        await started.promise;
+        await bench.send("workspaceTab",{view:"network"});
+        const {id,device,canStop}=bench.state.activeRun;
+        assert.equal(device,"fixture");
+        assert.equal(canStop,true);
+        await bench.send("stopRun",{id:"retired"});
+        assert.equal(signal.aborted,false);
+        if (mixed) bench.close();
+        else await bench.send("stopRun",{id});
+        await running;
+        assert.equal(signal.aborted,true);
+        assert.equal(commands.filter(cmd=>cmd==="run"||cmd==="execute").length,1);
+        assert.equal(commands.at(-1),"detach");
+        if (mixed) await bench.clickLauncher();
+        await bench.send("workspaceTab",{view:"recordings"});
+        await bench.send("report",{id});
+        assert.equal(bench.state.activeRun,undefined);
+        assert.equal(bench.state.run.entry.status,"cancelled");
+        assert.deepEqual(bench.state.run.steps.map(s=>s.status),["completed","unknown"]);
+        assert.equal(bench.state.run.steps[1].before,"pending");
+        assert.equal(commands.includes("report"),false);
+        await bench.deactivate();
+    }
+});
+
+test("a stop between session start and the first replay input prevents dispatch", {timeout:8000},async t=>{
+    const plan={version:"1",steps:[{command:"back",input:{}}]};
+    const starting=latch(),resume=latch(),commands=[];
+    const bench=openWorkbench(async command=>{
+        commands.push(command);
+        if (command==="devices") return {devices:[{id:"fixture"}]};
+        if (command==="start") {starting.resolve();await resume.promise;}
+        return {};
+    },{},undefined,{name:"Back",uri:"file:///back.json"},[],vscode=>{
+        vscode.workspace.openTextDocument=async()=>({getText:()=>JSON.stringify(plan)});
+    });
+    t.after(async()=>{resume.resolve();await bench.deactivate();});
+    await bench.send("ready");
+    const running=bench.send("run");
+    await starting.promise;
+    await bench.send("stopRun",{id:bench.state.activeRun.id});
+    assert.equal(bench.state.activeRun.stopping,true);
+    resume.resolve();
+    await running;
+    assert.deepEqual(commands,["devices","start","detach"]);
+    assert.equal(bench.state.run.entry.status,"cancelled");
+});
+
+test("an offline case can select either phone without losing edits or reusing live targets", async t=>{
+    let devices=[],confirm=false;
+    const reads=[];
+    const bench=openWorkbench(async (command,input)=>{
+        if (command==="devices") return {devices:devices.map(id=>({id}))};
+        if (command==="start") {
+            reads.push(input.device);
+            return {observation:{frameId:"page-"+input.device,quality:{complete:true},nodes:[
+                {ref:"@item",id:"button-"+input.device,text:"Continue",type:"Button",visible:true,enabled:true,clickable:true,
+                    bounds:{left:10,right:100,top:20,bottom:60}}
+            ]}};
+        }
+        assert.equal(command,"detach");
+        return {};
+    },{},undefined,undefined,[],vscode=>{
+        vscode.window.showWarningMessage=async (_text,_options,proceed)=>confirm ? proceed : undefined;
+    });
+    t.after(()=>bench.deactivate());
+    await bench.send("ready");
+    await bench.send("caseNew");
+    const review=()=>bench.state.caseReview;
+    const id=review().id;
+    await bench.send("caseEdit",{id,revision:review().revision,area:"name",name:"Checkout"});
+    const revision=review().revision;
+    devices=["first","second"];
+    await bench.send("devices");
+    assert.equal(bench.state.device,undefined);
+    const inspect=()=>bench.send("caseTargets",{id,revision,area:"stepOperation",path:"steps",add:true,command:"press",live:true});
+    await bench.send("device",{device:"second"});
+    await inspect();
+    assert.equal(review().stepTargets.live,true);
+    assert.match(JSON.stringify(review().stepTargets.choices),/button-second/);
+    await bench.send("device",{device:"first"});
+    assert.equal(bench.state.device,"second");
+    assert.equal(review().stepTargets.live,true);
+    confirm=true;
+    await bench.send("device",{device:"first"});
+    assert.equal(review().stepTargets,undefined);
+    await inspect();
+    assert.match(JSON.stringify(review().stepTargets.choices),/button-first/);
+    assert.deepEqual(reads,["second","first"]);
+    assert.equal(review().name,"Checkout");
+    assert.equal(review().revision,revision);
+});
+
+test("disconnected workbench rejects phone commands and refresh keeps it offline until explicit reconnect", async t=>{
+    const plan={version:"1",steps:[{command:"back",input:{}}]}, commands=[];
+    const bench=openWorkbench(async command=>{
+        commands.push(command);
+        if(command==="devices")return {devices:[{id:"fixture"}]};
+        if(command==="run")return {status:"completed",steps:[]};
+        return {};
+    },{},undefined,{name:"Back",uri:"file:///back.json"},[],vscode=>{
+        vscode.workspace.openTextDocument=async()=>({getText:()=>JSON.stringify(plan)});
+    });
+    t.after(()=>bench.deactivate());
+    await bench.live.send({type:"ready"});
+    const live=type=>bench.live.send({type,epoch:bench.live.messages.findLast(m=>m.type==="state").epoch});
+    await live("disconnect");
+    assert.equal(bench.state.deviceDisconnected,true);
+    commands.length=0;
+    for(const type of ["run","caseRun","startRecord","observe","action","screenshot","openApp","flowDebugStart"])
+        await bench.send(type,{command:"back"});
+    await bench.live.send({type:"phoneTask",goal:"Check the screen"});
+    await bench.send("workspaceTab",{view:"inspect"});
+    assert.deepEqual(commands,[]);
+    await bench.send("devices");
+    assert.deepEqual(commands,["devices"]);
+    assert.equal(bench.state.deviceDisconnected,true);
+    await bench.send("workspaceTab",{view:"recordings"});
+    await live("reconnect");
+    await bench.send("run");
+    assert.deepEqual(commands,["devices","start","run","detach"]);
+});
+
 test("an acknowledged inspector gesture remains successful when controls cannot be read", async () => {
     let reads = 0;
     const bench = openWorkbench(async command => {
@@ -1045,7 +1392,7 @@ test("phone gestures flush before saving, replay in order, and remain readable i
             return { async stop() { stopped++; capture.onStep(step); } };
         },
         validateGesture() {},
-        async replayGesture(target, input) { replayed.push([target.device, input.kind]); },
+        async replayGesture(target, input) { target.onDispatch?.(); replayed.push([target.device, input.kind]); },
     });
     await bench.send("devices");
     await bench.send("startRecord", { location: "phone", stepFormat: "coordinates" });
@@ -1090,7 +1437,8 @@ test("device history keeps step timing across waits, dispatch errors and cancell
         if (command==="devices") return {devices:[{id:"phone"}]};
         if (command==="claim") claim?.resolve();
         return {};
-    },{async replayGesture(_,gesture) {
+    },{async replayGesture(target,gesture) {
+        target.onDispatch?.();
         dispatched.push(gesture.kind);
         if (gesture.kind==="home") throw new Error("test dispatch error");
     }},undefined,{uri:"file:///recording.json",name:"recording.json"},[],vscode=>{
@@ -1128,6 +1476,45 @@ test("device history keeps step timing across waits, dispatch errors and cancell
     assert.equal(cancelled.elapsedMs,undefined);
     assert.equal(cancelled.dispatched,undefined);
     assert.deepEqual(dispatched,["back","home"]);
+});
+
+test("stopping a coordinate replay during touch discovery prevents dispatch, while a sent input remains unknown", {timeout:8000},async t=>{
+    const plan={format:"harmony-agent.device-recording",version:1,steps:[
+        {command:"deviceGesture",input:{kind:"recents",x:30,y:98,toX:30,toY:60}},
+        {command:"deviceGesture",input:{kind:"home"}},
+    ]};
+    for (const sent of [false,true]) {
+        const waiting=latch(),resume=latch(),dispatched=[];
+        const bench=openWorkbench(async command=>command==="devices" ? {devices:[{id:"phone"}]} : {},{
+            async replayGesture(target,gesture) {
+                const dispatch=()=>{target.onDispatch?.();dispatched.push(gesture.kind);};
+                if (sent) dispatch();
+                waiting.resolve();
+                await resume.promise;
+                if (!sent) {
+                    if (target.isCurrent && !target.isCurrent()) throw new Error("Stopped before dispatch");
+                    dispatch();
+                }
+                throw new Error("No acknowledgement");
+            },
+        },undefined,{uri:"file:///recording.json",name:"recording.json"},[],vscode=>{
+            vscode.workspace.openTextDocument=async()=>({getText:()=>JSON.stringify(plan)});
+        });
+        t.after(()=>bench.deactivate());
+        await bench.send("devices");
+        const running=bench.send("run");
+        await waiting.promise;
+        const id=bench.state.activeRun.id;
+        await bench.send("stopRun",{id});
+        resume.resolve();
+        await running;
+        await bench.send("report",{id});
+        assert.deepEqual(dispatched,sent?["recents"]:[]);
+        assert.deepEqual(bench.state.run.steps.map(step=>step.status),[sent?"unknown":"cancelled"]);
+        assert.equal(Number.isFinite(bench.state.run.steps[0].elapsedMs),sent);
+        assert.equal(bench.state.run.steps[0].dispatched,undefined);
+        assert.equal(bench.state.activeRun,undefined);
+    }
 });
 
 test("phone control recording follows page changes and saves one ordered mixed workflow", async t => {

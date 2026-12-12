@@ -15,6 +15,7 @@ function words(language, english, chinese) { return /^zh/i.test(language) ? chin
 
 function isStable(selector) {
     if (typeof selector === "string") return !!selector.trim() && !/(?:^|\s)@|\b(?:parent|ref)=/.test(selector);
+    if (selector?.kind === "selector") return isStable(selector.selector);
     return !!selector && typeof selector === "object" && Object.keys(selector).length > 0 &&
         !("ref" in selector || "parent" in selector) && (!selector.within || isStable(selector.within));
 }
@@ -176,4 +177,4 @@ function regressionPlan(finding) {
     return structuredClone(finding.plan);
 }
 
-module.exports = { parseFlow, prepareFlow, draftFlow, modelJson, regressionPlan, checkpointDetails };
+module.exports = { parseFlow, prepareFlow, draftFlow, modelJson, regressionPlan, checkpointDetails, isStable };

@@ -1,12 +1,12 @@
 import {caseBddView,caseStepLabel,casePendingNotice} from "./caseLibrary.js";
-import {compositionStepMenu, caseForkStepMenu, compositionControls} from "./caseComposition.js";
+import {compositionStepMenu, caseForkStepMenu, compositionControls, casePhoneHint} from "./caseComposition.js";
 import {stepSelectionFor, stepSelectionControls} from "./caseSelection.js";
 import {pytestCheckHint} from "./pytestCase.js";
 import {actionButton,escapeHtml as h} from "./ui/controls.js";
 
 const properties = {visible:["Visibility","可见性"], text:["Text","文字"], enabled:["Enabled","可用状态"],
     checked:["Checked","勾选状态"], selected:["Selected","选中状态"], focused:["Focused","焦点状态"]};
-let editor;
+let editor, discardPrompt;
 const stepAreas = ["step","stepName","stepCheck","stepOperation","stepGesture","stepFeedback","stepDetails"];
 const feedbackAreas = new Set(["stepFeedback","caseFeedback"]);
 const targetActions = new Set(["press","fill","scroll","wait"]);
@@ -85,7 +85,8 @@ function locatorFields(model, review, w, field, input) {
     const matchText = matches && (matches.complete ? w(`Matches ${matches.count} controls on this page`,`当前页面匹配 ${matches.count} 个控件`) :
         w(`${matches.count} matches in the available controls`,`已读取的控件中有 ${matches.count} 个匹配`));
     const choices = [["id",w("Control ID","控件 ID")],["text",w("Visible text","可见文字")],["description",w("Accessibility label","无障碍标签")]];
-    const scan = Boolean(model.device && model.devices.includes(model.device));
+    const phone = casePhoneHint(model,w);
+    const scan = !phone;
     return `${locator ? `<div class="case-locator-current"><strong>${w("Current locator","当前定位器")}</strong><code>${h(locator)}</code>
         ${matchText ? `<small>${h(matchText)}</small>` : ""}
         ${area!=="step" && values.target!=="keep" ? actionButton(w("Keep current locator","保留当前定位器"),
@@ -94,7 +95,7 @@ function locatorFields(model, review, w, field, input) {
         ${operation && values.command==="scroll" ? actionButton(w("Use the page’s scroll area","使用页面滚动区域"),
             {quiet:true,attrs:{"data-bdd":"auto","aria-pressed":values.target==="auto"}}) : ""}
         <div class="case-target-head">${picker?.picture ? "" : `<p class="muted">${scan ? w("Open the page containing the target control.","先打开目标控件所在的页面。") :
-            w("Connect a phone to read controls from its current page.","连接手机后，就可以读取当前页面的控件。")}</p>`}
+            phone}</p>`}
         ${actionButton(picker?.picture ? w("Cancel screen selection","取消画面选取") : w("Pick on screen","在画面中选取"),
             {primary:!picker?.picture,attrs:{id:"bdd-pick-screen","data-bdd":"picture","aria-pressed":Boolean(picker?.picture)},disabled:!scan})}
         ${actionButton(picker?.live ? w("Scan again","重新读取") : w("Read current page","读取当前页控件"),
@@ -211,9 +212,33 @@ function stepDetailsFields(model,review,w,field,input,blocked) {
             <div class="case-step-execution-fields" id="bdd-execution-fields">${execution}</div></details>` : ""}`;
 }
 
+function hasPendingInput(current=editor) {
+    if (!current) return false;
+    return Object.keys(current.values).some(key=>!["query","revealInput"].includes(key) &&
+        JSON.stringify(current.values[key])!==JSON.stringify(current.initial[key]));
+}
+
+function discardNotice(scope,review,w) {
+    if (discardPrompt?.scope!==scope) return "";
+    const whole=scope==="exit";
+    const message=whole ? w("Discard all unsaved changes to this case?","要放弃此用例的全部未保存修改吗？") :
+        w("Discard the changes in this form? Other draft changes will be kept.","要放弃当前表单的修改吗？草稿里的其他修改会保留。");
+    const save=whole && review.dirty && (!review.empty || review.pending?.length) &&
+        !hasPendingInput() && !hasPendingInput(editor?.feedbackBack) && !review.organization?.working;
+    return `<div class="case-composition-warning" role="group" aria-labelledby="bdd-discard-message">
+        <p id="bdd-discard-message" role="alert">${message}</p>
+        <div class="toolbar">${actionButton(w("Continue editing","继续编辑"),{primary:true,attrs:{id:"bdd-continue","data-bdd":"continue"}})}
+        ${save ? actionButton(w("Save and exit","保存并退出"),{attrs:{"data-bdd":"saveExit"}}) : ""}
+        ${actionButton(whole ? w("Discard and exit","放弃全部修改并退出") : w("Discard these changes","放弃本次编辑"),
+            {attrs:{"data-bdd":"discard"}})}</div></div>`;
+}
+
 function editForm(model, review, w, blocked) {
     if (!editor) return "";
     const {area, values} = editor;
+    const cancelLabel=feedbackAreas.has(area) ? w("Cancel feedback","取消意见编辑") :
+        area==="name" ? w("Cancel rename","取消重命名") : w("Cancel step edit","取消本步编辑");
+    const cancel=actionButton(cancelLabel,{quiet:true,attrs:{"data-bdd":"cancel"}});
     if (feedbackAreas.has(area)) {
         const step=area==="stepFeedback";
         return `<form class="case-editor case-feedback-editor" id="bdd-editor" data-bdd-form>
@@ -229,7 +254,7 @@ function editForm(model, review, w, blocked) {
             ${step ? `<button type="submit" name="explore" id="bdd-explore-note" class="button vscode-button primary"${values.note.trim()?"":" disabled"}>${w("Revise in AI Exploration","去 AI 探索修改")}</button>` : ""}
             <button type="submit" class="button vscode-button${step?"":" primary"}">${w("Add to draft","加入草稿")}</button>
             ${step && !editor.description ? actionButton(w("Edit manually","手动编辑"),{quiet:true,attrs:{"data-bdd":"manualStep"}}) : ""}
-            ${actionButton(w("Cancel","取消"),{quiet:true,attrs:{"data-bdd":"cancel"}})}</div></fieldset></form>`;
+            ${cancel}</div>${discardNotice("form",review,w)}</fieldset></form>`;
     }
     const field = (label,body) => `<label>${h(label)}${body}</label>`;
     const input = (key,value,attrs="") => `<input id="bdd-${key}" data-bdd-field="${key}" value="${h(value)}" ${attrs}>`;
@@ -261,7 +286,7 @@ function editForm(model, review, w, blocked) {
         <fieldset ${blocked ? "disabled" : ""}>${heading ? `<legend>${h(heading)}</legend>` : ""}${fields}
         <div class="toolbar"><button id="bdd-apply" type="submit" class="button vscode-button primary" ${canApply?"":"disabled"}>${area==="stepDetails" ? w("Apply to draft","应用到草稿") : area==="name"&&review.edit&&!review.dirty?w("Save","保存"):w("Apply","应用")}</button>
         ${editor.feedbackBack ? actionButton(w("Back to feedback","返回修改意见"),{quiet:true,attrs:{"data-bdd":"backFeedback"}}) : ""}
-        ${actionButton(w("Cancel","取消"),{quiet:true,attrs:{"data-bdd":"cancel"}})}</div></fieldset></form>`;
+        ${cancel}</div>${discardNotice("form",review,w)}</fieldset></form>`;
 }
 
 export function caseEditorToggle(detail,model,send,render) {
@@ -277,11 +302,42 @@ export function caseEditorToggle(detail,model,send,render) {
 }
 
 export function caseEditorClick(control, model, send, render) {
-    const action = control.dataset.bdd;
+    let action = control.dataset.type==="caseCancel" ? "exit" : control.dataset.bdd;
     if (!action) return false;
     const review = model.caseReview;
     if (!review || model.busy || review.pendingSave) return true;
+    if (action==="exit" && control.dataset.id && control.dataset.id!==review.id) return true;
+    if (editor && (editor.id!==review.id || editor.revision!==review.revision)) editor=undefined;
     const request = {id:review.id,revision:review.revision};
+    if (action==="exit" || action==="cancel" || action==="backFeedback") {
+        if (hasPendingInput() || action==="exit" && (review.dirty || hasPendingInput(editor?.feedbackBack))) {
+            discardPrompt={...request,action,scope:action==="exit" ? "exit" : "form"};
+            render();
+            document.getElementById("bdd-continue")?.focus();
+            return true;
+        }
+    }
+    if (["discard","continue","saveExit"].includes(action)) {
+        const prompt=discardPrompt;
+        if (!prompt || prompt.id!==review.id || prompt.revision!==review.revision) return true;
+        discardPrompt=undefined;
+        if (action==="continue") {
+            render();
+            (document.querySelector("#bdd-editor :is(input,textarea,select):enabled") || document.getElementById("bdd-save"))?.focus();
+            return true;
+        }
+        if (action==="saveExit") {
+            if (!hasPendingInput()) send({type:"caseSave",...request,name:review.name});
+            return true;
+        }
+        action=prompt.action;
+        if (action==="exit") request.discard=true;
+    }
+    discardPrompt=undefined;
+    if (action==="exit") {
+        send({type:"caseCancel",...request});
+        return true;
+    }
     if (action === "organize" || action === "stopOrganizing") {
         send({type:action==="organize" ? "caseOrganize" : "caseOrganizeCancel",...request});
         return true;
@@ -291,7 +347,7 @@ export function caseEditorClick(control, model, send, render) {
         return openCaseEditor({area:"stepDetails",path:editor.path,existing:true,
             stepDefault:editor.defaultName,feedbackBack:editor},model,send,render);
     }
-    if (action==="backFeedback" && editor?.feedbackBack) {
+    if ((action==="backFeedback" || action==="cancel") && editor?.feedbackBack) {
         endCasePicture(model,send);
         editor=editor.feedbackBack;
         render();
@@ -305,6 +361,7 @@ export function caseEditorClick(control, model, send, render) {
         return true;
     }
     if (["scan","picture"].includes(action) && usesPicker(editor)) {
+        if (model.deviceDisconnected || !model.devices?.includes(model.device)) return true;
         if (action==="picture" && currentPicker(review,editor)?.picture) {
             endCasePicture(model,send);
             return true;
@@ -318,7 +375,7 @@ export function caseEditorClick(control, model, send, render) {
         const {area,path,index,existing} = editor || {};
         editor = undefined;
         if (review.edit && !review.dirty) {
-            send({type:"caseCancel",id:review.id});
+            send({type:"caseCancel",...request});
             return true;
         }
         endCasePicture(model,send);
@@ -330,6 +387,7 @@ export function caseEditorClick(control, model, send, render) {
         (row || menu?.querySelector(":scope > [data-item-menu-trigger]"))?.focus();
         return true;
     }
+    if (hasPendingInput()) return true;
     return openCaseEditor({...control.dataset,existing:action==="edit"},model,send,render);
 }
 
@@ -360,6 +418,10 @@ export function openCaseEditor({area,path,side,index,role,existing=false,stepDef
             coordinates:{...step?.gesture?.fields},delay:existing ? step?.gesture?.delay : undefined}};
     if (technical==="stepOperation") setCommand(editor,editor.action?.command || "press");
     if (area==="stepGesture" && !existing) setGesture(editor,review.definitions.gestures[0]);
+    if (!existing && usesPicker(editor) && (model.deviceDisconnected || !model.devices?.includes(model.device)))
+        editor.values.target="manual";
+    editor.initial=structuredClone(editor.values);
+    discardPrompt=undefined;
     render();
     const field = area==="stepDetails" ? document.getElementById("bdd-name") : feedbackAreas.has(area) ? document.getElementById("bdd-note") : area==="stepOperation" ? document.getElementById("bdd-command") : area==="stepGesture" && !existing ?
         document.getElementById("bdd-kind") : usesPicker(editor) ?
@@ -400,12 +462,15 @@ export function caseEditorInput(field, model, send, render) {
     if (!key || !editor) return false;
     if (field.type==="radio" && !field.checked) return true;
     const value = field.type === "checkbox" ? field.checked : field.value;
+    if (key!=="coordinate" && editor.values[key] === value) return true;
+    const dismiss=Boolean(discardPrompt);
+    discardPrompt=undefined;
     if (key==="coordinate") {
         editor.values.coordinates[field.dataset.coordinate] = value;
         editor.operationChanged = true;
+        if (dismiss) render();
         return true;
     }
-    if (editor.values[key] === value) return true;
     if (!["name","group","descriptionText","role","query","note","revealInput"].includes(key)) editor.operationChanged=true;
     if (key==="command" && operationArea(editor)==="stepOperation") {
         endCasePicture(model,send);
@@ -427,7 +492,7 @@ export function caseEditorInput(field, model, send, render) {
     if (key === "property") editor.values.expected = value === "text" ? "" : "true";
     const manual = usesPicker(editor) && ["controlId","locatorField"].includes(key);
     if (manual) editor.values.target = "manual";
-    if (["property","target","query","replaceInput","revealInput"].includes(key) || manual) render();
+    if (dismiss || ["property","target","query","replaceInput","revealInput"].includes(key) || manual) render();
     return true;
 }
 
@@ -487,6 +552,12 @@ export function caseReviewView(model,language,runSummary="") {
     const review = model.caseReview;
     if (!review) return "";
     if (editor && (editor.id !== review.id || editor.revision !== review.revision)) editor = undefined;
+    if (discardPrompt && (discardPrompt.id!==review.id || discardPrompt.revision!==review.revision)) discardPrompt=undefined;
+    if (usesPicker(editor) && /^\d+$/.test(editor.values.target) && !currentPicker(review,editor)) {
+        // A position in a phone's candidate list must never bind to a different phone's list.
+        editor.values.target="";
+        editor.operationChanged=true;
+    }
     const w = (en,zh)=>/^zh/i.test(language)?zh:en;
     const editingDisabled = model.busy || review.pendingSave || review.organization?.working;
     const stepSelection = stepSelectionFor(model,!editor && !review.pendingSave && !review.organization?.working &&
@@ -518,10 +589,13 @@ export function caseReviewView(model,language,runSummary="") {
     const issue = review.issue;
     const missingReads=review.missingReads?.map(name=>"$"+name).join(", ");
     const status = review.empty || issue==="description" ? "" : issue==="ruleSteps" ?
-        w("Run this case in the workbench to apply its rule group steps.","在工作台运行此用例时会执行规则组步骤。") :
-        issue==="gestures" ? w("Coordinate replay · requires the original screen size and orientation. Business assertions are unavailable for gesture recordings.",
-        "坐标回放 · 需要原屏幕尺寸和方向，手势录制不包含业务断言。") :
-        pytestCheckHint(issue,language) || "";
+        w("Run in the workbench to apply rule group steps. These steps are unavailable in pytest.","工作台可运行并执行规则组步骤。pytest 暂不支持这些步骤。") :
+        issue==="gestures" ? w("Replay in the workbench at the original screen size and orientation. No final assertion.",
+        "工作台可回放，需保持原屏幕尺寸和方向。尚无最终断言。") :
+        issue==="invalid" ? w("Review the workflow before running it.","请核对流程后再运行。") :
+        [w("Runnable in the workbench.","工作台可运行。"),
+            ["both","goal"].includes(issue) && w("No final assertion.","尚无最终断言。"),
+            pytestCheckHint(issue,language)].filter(Boolean).join(" ");
     const form = editForm(model,review,w,model.busy);
     const editingStep = path=>stepAreas.includes(editor?.area) && editor?.path === path;
     const outline = review.bdd?.steps || review.bdd?.when || [];
@@ -537,14 +611,14 @@ export function caseReviewView(model,language,runSummary="") {
         return caseStepLabel(text,step,!editor && edit(step.name || text,"stepDetails",{path,index,defaultName:text,stepLabel:true}));
     };
     const save = issue==="description" ? w("Save draft","保存草稿") : review.edit ? w("Save case changes","保存用例修改") : issue==="gestures" ? w("Save replay case","保存回放用例") :
-        issue && issue!=="ruleSteps" ? w("Save case draft","保存用例草稿") : w("Save test case","保存测试用例");
+        issue ? w("Save workbench case","保存为工作台用例") : w("Save test case","保存测试用例");
     const organization = review.organization;
     const selectionTools = stepSelectionControls(stepSelection,w,model);
     const tools = stepSelection?.active ? selectionTools : `<div class="case-step-tools">${organization?.working ? `<small role="status">${w("Organizing steps…","正在整理步骤…")}</small>` : ""}
         ${actionButton(organization?.working ? w("Stop","停止") : w("Organize with AI","用 AI 整理步骤"),{
             quiet:true,disabled:Boolean(editor || model.busy || review.pendingSave || review.empty || issue==="description"),attrs:{id:"bdd-organize","data-area":"organize",
                 "data-bdd":organization?.working ? "stopOrganizing" : "organize"}})}
-        ${review.undoRemove ? button("caseStepAction",w("Undo deletion","撤销删除"),{"data-step-action":"undoRemove"}) : ""}
+        ${review.undoRemove && !editor ? button("caseStepAction",w("Undo deletion","撤销删除"),{"data-step-action":"undoRemove"}) : ""}
         ${compositionControls(review.bdd,w,Boolean(editor || editingDisabled))}${selectionTools}</div>`;
     const organizationNote = organization?.error || (organization?.ready && w("Review the suggested step details, then save the case.",
         "请核对 AI 建议的步骤名称、分组和角色，然后保存用例。"));
@@ -552,15 +626,15 @@ export function caseReviewView(model,language,runSummary="") {
     const explore = whole ? actionButton(w("Explore the whole draft","探索整个草稿"),{primary:true,
         disabled:Boolean(editor || editingDisabled),attrs:{"data-compose":"reviseCase"}}) : "";
     const opinion = editor?.area==="caseFeedback" ? form : caseFeedbackView(review.bdd,
-        edit(review.bdd?.editNote?w("Edit feedback","编辑意见"):w("Case feedback","用例修改意见"),"caseFeedback"),w);
+        editor ? "" : edit(review.bdd?.editNote?w("Edit feedback","编辑意见"):w("Case feedback","用例修改意见"),"caseFeedback"),w);
     return `<section class="plan-sheet case-detail-sheet"><header class="case-detail-head">
         <div class="case-heading">
             ${review.edit ? "" : `<p class="kicker">${h(w("Review test case","核对测试用例"))}</p>`}
             ${editor?.area === "name" ? form : `<h1><button type="button" class="case-value case-title"
-                data-bdd="edit" data-area="name" ${editingDisabled?"disabled":""}>${h(review.name)}</button></h1>`}
+                data-bdd="edit" data-area="name" ${editor||editingDisabled?"disabled":""}>${h(review.name)}</button></h1>`}
         </div>
-        <div class="case-header-actions">${explore}${button("caseSave",save,{id:"bdd-save"},!whole)}${button("caseCancel",w("Cancel","取消"))}</div>
-        </header>${review.edit ? runSummary : ""}
+        <div class="case-header-actions">${explore}${button("caseSave",save,{id:"bdd-save"},!whole)}${button("caseCancel",w("Exit editor","退出编辑"))}</div>
+        </header>${discardNotice("exit",review,w)}${review.edit ? runSummary : ""}
         ${!review.edit && source ? `<p class="case-review-note">${h(source)}</p>` : ""}
         ${!review.edit && outcomes[review.origin?.outcome] ? `<p class="case-review-note">${h(outcomes[review.origin.outcome])}</p>` : ""}
         ${missingReads ? `<p class="case-composition-warning">${h(w("Add a step to read "+missingReads+" before using it in this case.",

@@ -46,12 +46,16 @@ class LiveDevicePanel {
         void this.panel.webview.postMessage({
             type: "state", epoch: this.epoch, streaming: Boolean(this.feed && !picking),
             disconnected: Boolean(state.deviceDisconnected), error: this.error,
+            discovering: state.discoveringDevices, lookupError: state.deviceLookupError,
+            runtimeError: state.runtimeError || this.workbench.projectRuntime?.current?.error,
+            captureActive: Boolean(this.workbench.networks?.activeCapture),
             device: this.device, devices: state.devices, connected, picking, casePicking, tool: state.tool, busy: Boolean(state.busy),
             caseEditing: Boolean(state.caseReview), caseExploration, focusPreview: Boolean(this.focusPreview),
             recording: Boolean(state.recording), draftLocation: state.draft?.location, draftFormat: state.draft?.stepFormat,
             draftAutomatic: Boolean(state.draft?.automatic), phoneRecordingUnavailable: Boolean(state.draft?.phoneUnavailable),
             steps: state.draft?.steps.length, language, text,
-            aiProvider: this.workbench.aiProvider, task: state.aiResults.phone?.key === state.device ? state.aiResults.phone : undefined,
+            aiProvider: this.workbench.aiProvider, task: this.workbench.phoneTaskFor?.(state.device) ??
+                (state.aiResults.phone?.key === state.device ? state.aiResults.phone : undefined),
             focusTask: Boolean(this.focusTask),
         });
         this.focusTask = this.focusPreview = false;
@@ -93,6 +97,7 @@ class LiveDevicePanel {
                 bench.open();
                 break;
             case "phoneTask":
+                if (message.device && message.device !== bench.state.device) return;
                 await bench.runAI("phone", message.readOnly ? bench.text.readPageGoal : message.goal, Boolean(message.readOnly));
                 break;
             case "cancelAI":
@@ -102,7 +107,8 @@ class LiveDevicePanel {
                 await bench.setAIProvider(message.provider);
                 break;
             case "reviewTask":
-                bench.reviewAITask();
+                if (message.device && message.device !== bench.state.device) return;
+                bench.reviewAITask(message.id);
                 break;
             case "stopRecord":
                 await bench.perform(async () => {

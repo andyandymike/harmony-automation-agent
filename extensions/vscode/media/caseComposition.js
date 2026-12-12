@@ -6,6 +6,13 @@ const words = (language,en,zh)=>/^zh/i.test(language)?zh:en;
 const disabled = condition=>condition ? " disabled" : "";
 const selected = condition=>condition ? " selected" : "";
 
+export function casePhoneHint(model,w) {
+    if (model.deviceDisconnected) return w("Reconnect the phone to continue.","请先重新连接手机。");
+    if (model.device && model.devices?.includes(model.device)) return "";
+    return model.devices?.length ? w("Select a phone at the top of the workbench.","请在工作台顶部选择手机。") :
+        w("Connect a phone to continue.","请先连接手机。");
+}
+
 function control(label,action,{primary=false,quiet=false,off=false,attrs={},className}={}) {
     return actionButton(label,{primary,quiet,disabled:off,className,attrs:{"data-compose":action,...attrs}});
 }
@@ -215,6 +222,7 @@ function reference(state,model,w) {
     const c=(label,action,attrs={})=>control(label,action,{quiet:true,off:model.busy,attrs});
     if (state.mode==="update") {
         if (!state.latest) return {body:`<p class="case-composition-warning">${w("The source is unavailable.","来源用例不可用。")}</p>`};
+        const phone = casePhoneHint(model,w);
         const review=state.verification;
         const issue=issueText(state.latest.issue,w);
         const attrs={"data-digest":state.latest.digest};
@@ -237,11 +245,12 @@ function reference(state,model,w) {
                 ${review.run ? c(w("View verification steps","查看验证步骤"),"trialDetails") : ""}</div>` : ""}
             ${form.showTrial && review?.run && review.run===model.run?.entry?.id ? `<ol class="case-composition-preview">${model.run.steps?.map(row=>
                 `<li>${h([row.path,row.command,row.status,row.errorCode].filter(Boolean).join(" · "))}</li>`).join("")||""}</ol>` : ""}
+            ${phone ? `<p class="muted">${h(phone)}</p>` : ""}
             ${model.pytestCase ? field(w("Verification runner","副本执行方式"),`<select data-compose-field="runner">
                 ${option("workbench",w("Workbench","工作台"),form.runner||"workbench")}${option("pytest","pytest",form.runner)}</select>`) : ""}
         </div>`;
         const actions=c(w("Keep saved version","保留现有版本"),"referenceMode")+
-            control(w("Verify a copy","用副本验证"),"verifyUpdate",{off:model.busy||Boolean(issue),attrs})+
+            control(w("Verify a copy","用副本验证"),"verifyUpdate",{off:model.busy||Boolean(issue || phone),attrs})+
             control(w("Adopt in draft","采用新版到草稿"),"adopt",{primary:true,off:model.busy||Boolean(issue),attrs});
         return {body,actions};
     }
@@ -334,7 +343,7 @@ function originalNextStep(next,reviewed,w) {
 }
 
 function exploreView(state,model,w) {
-    const offline=!model.devices?.includes(model.device);
+    const offline=casePhoneHint(model,w);
     const c=(label,action,{primary=false,quiet=false,off=false,attrs={}}={})=>
         control(label,action,{off:model.busy||off,primary,quiet,attrs});
     const add=()=>c(w("Add to case draft","加入用例草稿"),"addExplore",{primary:true,off:state.entryIssue==="different"});
@@ -368,8 +377,7 @@ function exploreView(state,model,w) {
         ${rows(state.result.steps,"case-diff-added")}${nextRow}</div>`,
         actions:current ? c(w("Insert into this case","插入当前用例"),"insertFollowUp",{primary:true}) :
             c(w("Review new case","核对新用例"),"reviewFollowUp",{primary:true})};
-    const info=!state.canReplay ? w("Choose a position the script can reach.","请选择前置脚本能回放到的位置。") :
-        offline ? w("Select a connected device to run the script.","请选择已连接的设备来回放脚本。") : "";
+    const info=!state.canReplay ? w("Choose a position the script can reach.","请选择前置脚本能回放到的位置。") : offline;
     return {body:`<div class="case-task-stack">${retained}
         ${nextRow}
         <p class="muted">${current ? w("The script replays to this point. AI then follows your goal on the device. Review the new steps before inserting them here.",
@@ -385,7 +393,7 @@ function exploreView(state,model,w) {
 
 function generationView(state,model,w) {
     const {description,location} = state;
-    const offline = !model.devices.includes(model.device);
+    const offline = casePhoneHint(model,w);
     const c = (label,action,attrs={})=>control(label,action,{...attrs,off:model.busy || attrs.off});
     const original = `<div class="case-generation-source"><p class="case-description-text">${h(description.text)}</p>
         ${location?.before ? `<small>${w("After","接在")} ${h(location.before)}${w(""," 之后")}</small>` :
@@ -405,7 +413,7 @@ function generationView(state,model,w) {
     const issue = state.mismatch ? w(`Expected ${state.mismatch.expected || "the recorded page"}.`,
         `请先回到这一位置对应的页面${state.mismatch.expected ? " · "+state.mismatch.expected : ""}。`) : state.problem;
     return {body:`<div class="case-task-stack">${original}${start}
-        ${offline ? `<p class="muted">${w("Connect a phone to generate steps.","连接手机后可生成步骤。")}</p>` : ""}
+        ${offline ? `<p class="muted">${h(offline)}</p>` : ""}
         ${issue ? `<p class="case-composition-warning" role="status">${h(issue)}</p>` : ""}${progress}
         ${review ? c(w("View generated steps","查看生成结果"),"viewAI",{quiet:true}) : ""}</div>`,
         actions:c(w("Generate steps","生成步骤"),"runExplore",{primary:true,off:offline})};
@@ -413,7 +421,7 @@ function generationView(state,model,w) {
 
 function revisionView(state,model,w) {
     const r=state.revisionWork;
-    const offline=!model.devices.includes(model.device);
+    const offline=casePhoneHint(model,w);
     const c=(label,action,options={})=>control(label,action,{...options,off:model.busy || options.off});
     const initial=!r.path ? w("Prepare the phone at the case’s starting state.","请将手机准备到用例的起始状态。") :
         w("Put the phone on the page where this step starts.","请将手机停在这一步对应的起始页面。");
@@ -436,7 +444,7 @@ function revisionView(state,model,w) {
             ${start || `<p class="muted">${initial}</p>`}
             ${tasks ? `<div><h2>${r.path ? w("Requested change","修改意见") : w("Changes in this draft","本次处理的改动")}</h2>
             <ul class="case-revision-tasks">${tasks}</ul></div>` : ""}
-            ${offline ? `<p class="muted">${w("Connect a phone first.","请先连接手机。")}</p>` : ""}
+            ${offline ? `<p class="muted">${h(offline)}</p>` : ""}
             ${problem}${r.verification ? revisionReceipt(r.verification,w) : ""}${progress}</div>`,
             actions:c(r.phase==="blocked" ? w("Explore again","重新探索") : r.path ? w("Explore and verify","探索并验证") :
                 w("Start from the case’s entry point","从用例起点开始探索"),"revisionRun",{primary:true,off:offline})+
@@ -453,6 +461,7 @@ function revisionView(state,model,w) {
         ${rows(r.plan)}</details>`;
     const ready=r.phase==="passed";
     return {body:`<div class="case-task-stack">
+        ${!r.path && !ready && offline ? `<p class="muted">${h(offline)}</p>` : ""}
         ${!r.path && !ready ? `<p class="muted">${w("Return the phone to the case’s starting state before verifying the replay.",
             "验证回放前，请将手机恢复到用例的起始状态。")}</p>` : ""}
         ${diff ? `<div><h2>${w("Review the changes","核对改动")}</h2>${diff}</div>` : ""}
@@ -545,6 +554,7 @@ export function compositionClick(button,model,send,render) {
     if (action==="editAI" || action==="viewAI") {form.aiEdit=action==="editAI";render();return true;}
     if (action==="stop") {send({type:"caseComposeCancel"});return true;}
     if (model.busy) return true;
+    if (model.deviceDisconnected && ["runExplore","verifyUpdate","revisionRun","revisionVerify"].includes(action)) return true;
     const {path,side,uri,sourceId,digest,reportId,start,pick,independent,method,descriptionId,destination}=button.dataset;
     const review=model.caseReview;
     const page=button.closest(".case-task");

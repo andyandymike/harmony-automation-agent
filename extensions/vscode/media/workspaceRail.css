@@ -60,6 +60,10 @@
 #live-task-pane #task-goal::placeholder { color: var(--vscode-input-placeholderForeground, var(--live-muted)); }
 #live-task-pane .task-actions { justify-content: space-between; padding: 6px; }
 #live-task-pane #task-output { margin-top: 16px; overflow-wrap: anywhere; }
+#live-task-pane :is(#task-reason, #task-pending) { margin-top: 10px; color: var(--live-muted); overflow-wrap: anywhere; }
+#live-task-pane #task-pending-title { font-size: 13px; }
+#live-task-pane #task-pending-list { display: grid; justify-items: start; gap: 4px; margin-top: 6px; }
+#live-task-pane #task-pending-list button { text-align: start; white-space: normal; overflow-wrap: anywhere; }
 #live-task-pane #result-title { font-size: 16px; }
 #live-task-pane :is(#task-status, #result-goal) { color: var(--live-muted); font-size: 12px; }
 #live-task-pane #task-output:is([data-status="error"],[data-status="blocked"]) #task-status { color: var(--bad); }

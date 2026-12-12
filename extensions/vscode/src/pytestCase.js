@@ -100,11 +100,13 @@ async function findCase(uri) {
     }
 }
 
-async function startPytest(vscode, bench, entry, {workflowOverride, repairPlan, skipRuleGroup, onRunning} = {}) {
+async function startPytest(vscode, bench, entry, {workflowOverride, repairPlan, skipRuleGroup, onRunning, signal} = {}) {
     const zh = /^zh/i.test(bench.language);
     if (vscode.workspace.isTrusted === false) throw new Error(zh ? "请先在 VS Code 中信任此工作区，再运行项目测试。" : "Trust this workspace in VS Code before running its tests.");
-    const device = bench.state.device || process.env.HARMONY_DEVICE;
-    if (!device) throw new Error(zh ? "请在工作台选择手机，或在终端设置 HARMONY_DEVICE 后运行用例。" : "Select a device in the workbench, or set HARMONY_DEVICE and run the test in a terminal.");
+    const {device,devices,deviceDisconnected} = bench.state;
+    if (!device || deviceDisconnected || (devices && !devices.includes(device)))
+        throw new Error(zh ? "请在工作台选择并连接手机后运行 pytest。" : "Select and connect a phone in the workbench before running pytest.");
+    signal?.throwIfAborted();
     await bench.projectRuntime?.ready();
     const runtime = bench.projectRuntime?.configuration;
     if (runtime) await bench.projectRuntime.verifyPython(runtime);
@@ -152,7 +154,8 @@ async function startPytest(vscode, bench, entry, {workflowOverride, repairPlan, 
         new vscode.ProcessExecution(python, ["-m", "pytest", "-p", "harmony_workbench_reporter", "-v", entry.filename], {cwd: entry.folder, env}));
     task.group = vscode.TaskGroup.Test;
     task.presentationOptions = {reveal: vscode.TaskRevealKind.Never, focus:false};
-    if (bench.state.device) await bench.detach();
+    signal?.throwIfAborted();
+    await bench.detach();
     await fs.mkdir(evidenceRoot, {recursive:true, mode:0o700});
     await fs.mkdir(directory, {mode:0o700});
     if (repairPlanFile) await fs.writeFile(repairPlanFile,JSON.stringify(repairPlan),{flag:"wx",mode:0o600});
@@ -163,9 +166,14 @@ async function startPytest(vscode, bench, entry, {workflowOverride, repairPlan, 
     let finish;
     const done = new Promise(resolve => { finish = resolve; });
     const mine = event => event.execution.task.definition.invocation === invocation;
-    const processEnd = vscode.tasks.onDidEndTaskProcess(event => { if (mine(event)) finish({code: event.exitCode}); });
+    let ended = false, cancelled = false, execution;
+    const processEnd = vscode.tasks.onDidEndTaskProcess(event => {
+        if (mine(event)) { ended = true; finish({code:event.exitCode}); }
+    });
     let fallback;
-    const taskEnd = vscode.tasks.onDidEndTask(event => { if (mine(event)) fallback = setTimeout(() => finish({code:undefined}), 50); });
+    const taskEnd = vscode.tasks.onDidEndTask(event => {
+        if (mine(event)) { ended = true; fallback = setTimeout(() => finish({code:undefined}), 50); }
+    });
     // The generated test creates a unique run subdirectory, including when using an existing template.
     const sharedState = process.env.HARMONY_STATE_DIR && path.resolve(entry.folder, process.env.HARMONY_STATE_DIR);
     const locate = async () => {
@@ -177,12 +185,28 @@ async function startPytest(vscode, bench, entry, {workflowOverride, repairPlan, 
     };
     const stopProgress = onRunning?.({id:invocation,source:"pytest",plan,device,time,status:"running"},locate,repairPlan || candidate);
     let outcome;
+    const stop = () => {
+        if (ended || cancelled) return;
+        try {
+            execution.terminate();
+            cancelled = true;
+        } catch (error) {
+            // Keep the device locked until this specific task actually exits.
+            void vscode.window.showErrorMessage(String(error.message || error));
+        }
+    };
     try {
-        await vscode.tasks.executeTask(task);
-        outcome = await done;
+        if (signal?.aborted) outcome = {cancelled:true};
+        else {
+            execution = await vscode.tasks.executeTask(task);
+            signal?.addEventListener("abort",stop,{once:true});
+            if (signal?.aborted) stop();
+            outcome = {...await done,cancelled};
+        }
     } catch (error) {
         outcome = {launchError:String(error.message || error)};
     } finally {
+        signal?.removeEventListener("abort",stop);
         clearTimeout(fallback);
         processEnd.dispose();
         taskEnd.dispose();
@@ -192,7 +216,7 @@ async function startPytest(vscode, bench, entry, {workflowOverride, repairPlan, 
     const releaseSession = !outcome.launchError && bench.reportAgent && ((id,stateDir)=>
         bench.reportAgent({pytest:{stateDir}}).call("detach",{session:"pytest-"+id}));
     const result = await finishPytest({directory,invocation,plan,time,device,sharedState,sourceFile,releaseSession,...outcome});
-    if (candidate && (result.entry.status === "passed" || repairPlan && result.entry.pytest.deviceRun)) {
+    if (candidate && result.entry.status!=="cancelled" && (result.entry.status === "passed" || repairPlan && result.entry.pytest.deviceRun)) {
         const deviceRun = result.entry.pytest.deviceRun;
         let actual, execution;
         if (deviceRun) {

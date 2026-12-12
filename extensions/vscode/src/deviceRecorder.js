@@ -187,6 +187,7 @@ async function replayGesture(target, input) {
     if (target.isCurrent && !target.isCurrent()) throw recorderError("DEVICE_INPUT_STALE", "The device or screen changed.");
     const command = native + '; rc=$?; printf "\\nHA_RC=%s\\n" "$rc"';
     let reply;
+    target.onDispatch?.();
     try {
         reply = await deviceShell(target, command);
     } catch (error) {

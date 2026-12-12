@@ -112,25 +112,29 @@ function flowControls(model,t) {
     const loaded = flow && !entries.some(entry=>entry.uri===flow.sourceUri) ? `<p class="x-loaded-source"><strong>${h(flow.name)}</strong>${flow.source==="json" ? " · "+h(t.xEditedSource) : ""}</p>` : "";
     const picker = `<section id="x-case-source" aria-labelledby="x-source-title"><h2 id="x-source-title">${h(t.xSetupCase)}</h2>
         ${search}${choices ? `<div class="x-case-choices">${choices}</div><small id="x-case-no-match" ${entries.some(entry=>matches(entry).includes(query))?"hidden":""}>${h(t.xSetupNoMatch)}</small>` : ""}
-        ${loaded}${sourcePicker}</section>`;
+        ${loaded}${sourcePicker}
+        ${flow?.digest ? `<div class="toolbar"><small>${h(t.xVersion)} · ${h(flow.digest.slice(0,8))}</small>
+            ${action("reload",t.xReload,{disabled:busy || setup.planJson!==setup.original})}</div>` : ""}
+        ${flow?.changeNotice ? `<p role="status" class="x-note">${h(flow.changeNotice)}</p>` : ""}</section>`;
     return `<section class="x-flow" data-flow-id="${h(flow?.id)}">${picker}
         ${model.explorationSourceIssue ? `<p class="x-source-issue" role="status">${h(model.explorationSourceIssue)} ${flow ? h(format(t.xSetupRetained,{name:flow.name})) : ""}</p>` : ""}
         ${flow?.blockedReason ? `<p class="x-source-issue" id="x-flow-blocked" role="status">${h(flow.blockedReason)}</p>` : ""}
-        ${model.explorationWorking ? `<div class="toolbar"><p class="muted" role="status">${h(t.xBusyPrepare)}</p>${action("stopDraft",t.xStopDraft)}</div>` : ""}
+        ${model.explorationWorking ? `<div class="toolbar"><p class="muted" role="status">${h(model.explorationStopping ? t.xStopping : t.xBusyPrepare)}</p>${action("stopDraft",t.xStopDraft,{disabled:model.explorationStopping})}</div>` : ""}
         ${forkPositions(flow,t,busy)}${!flow?.missingFile && (flow?.blockedReason || flow?.checkpoints.some(p=>p.blockedReason)) && cases.some(entry=>entry.uri===flow.sourceUri) ?
-            actionButton(t.xOpenSourceCase,{quiet:true,disabled:busy || model.draft,attrs:{"data-x":"openSourceCase","data-id":flow.sourceUri}}) : ""}
+            actionButton(t.xOpenSourceCase,{quiet:true,disabled:busy || model.draft || model.caseReview,attrs:{"data-x":"openSourceCase","data-id":flow.sourceUri}}) : ""}
         ${flow?.externalScenario ? `<p class="x-note">${h(t.xSetupBinding)}</p>` : ""}</section>`;
 }
 
 function disabledReason(model,t) {
     if (model.busy || model.explorationWorking) return t.xSetupWaiting;
-    if (model.draft) return t.xFinishRecording;
+    if (model.draft) return model.recording ? t.xFinishRecording : t.xReviewRecording;
     if (setup.mode === "flow") {
         if (!model.explorationFlow) return t.xChooseCase;
         if (setup.original !== setup.planJson) return t.xPlanEdited;
         if (model.explorationFlow.blockedReason) return model.explorationFlow.blockedReason;
         if (!model.explorationFlow.checkpoints.some(point=>point.index===setup.checkpoint && !point.blockedReason)) return t.xStartHelp;
     }
+    if (model.deviceDisconnected) return t.xReconnect;
     if (!model.device || !model.devices?.includes(model.device)) return t.xConnect;
     return "";
 }
@@ -152,7 +156,8 @@ function setupView(model,t) {
             <details id="x-limits"><summary>${h(guided ? t.xSetupAdvanced : t.xLimits)}</summary><div class="x-budgets">
                 <label>${h(t.xInputs)}<input class="vscode-textfield" id="x-max-actions" type="number" min="1" max="100" step="1" required value="${h(setup.maxActions)}"${off(busy)}></label>
                 <label>${h(t.xMinutes)}<input class="vscode-textfield" id="x-max-minutes" type="number" min="1" max="30" step="1" required value="${h(setup.maxMinutes)}"${off(busy)}></label></div>
-                ${guided && model.explorationFlow?.plan ? `<details id="x-plan-editor"><summary>${h(t.xEdit)}</summary><textarea id="x-json" rows="8" spellcheck="false" aria-label="${h(t.xEdit)}"${off(busy)}>${h(setup.planJson)}</textarea>
+                ${guided ? `<small>${h(t.xBudgetHint)}</small>` : ""}
+                ${guided && model.explorationFlow?.plan && (!model.explorationFlow.outdated || dirty) ? `<details id="x-plan-editor"><summary>${h(t.xEdit)}</summary><textarea id="x-json" rows="8" spellcheck="false" aria-label="${h(t.xEdit)}"${off(busy)}>${h(setup.planJson)}</textarea>
                     <div class="toolbar" id="x-edited" ${dirty ? "" : "hidden"}>${action("update",t.xUpdate,{disabled:busy})}<small>${h(t.xPlanEdited)}</small></div></details>` : ""}</details>
             <div class="toolbar x-start-actions">${action("start",guided ? t.xSetupStart : t.xStart,{primary:true,disabled:Boolean(reason),attrs:{id:"x-start","aria-describedby":
                 guided && model.explorationFlow?.blockedReason ? "x-flow-blocked x-start-reason" : "x-start-reason"}})}
@@ -193,7 +198,10 @@ function pair(label,value) {
     return value === undefined || value === null ? "" : `<div><dt>${h(label)}</dt><dd>${h(valueText(value))}</dd></div>`;
 }
 
-function retests(item,t) {
+function retests(item,t,model) {
+    if (item.recheckUnavailable) return `<p class="x-note">${h(t["xNoRecheck_"+item.recheckUnavailable] || t.xNoRecheck_path)}</p>`;
+    if (model.explorationRetest===item.id) return `<p class="x-note" role="status">${h(model.explorationStopping ? t.xStopping : t.xRechecking)}</p>`;
+    if (item.pendingRetest) return `<p class="x-note">${h(t.xPendingRecheck)}</p>`;
     if (!item.retests?.length) return `<p class="x-note">${h(t.xUnretested)}</p>`;
     const counts = { reproduced: 0, passed: 0, inconclusive: 0 };
     for (const check of item.retests) {
@@ -221,7 +229,7 @@ function findings(model,t,language) {
         const step=report.steps.find(s=>s.id===item.stepId);
         const ignored=item.reviewStatus==="ignored";
         const attrs={"data-id":item.id};
-        const canAct=!busy && model.device===report.device && model.devices.includes(report.device) &&
+        const canAct=!busy && !model.draft && !model.deviceDisconnected && model.device===report.device && model.devices.includes(report.device) &&
             ["completed","stopped","blocked"].includes(report.status);
         const {receipt,receiptIndex}=findingReceipt(step);
         const evidence=findingEvidence.get(step?.id);
@@ -236,15 +244,15 @@ function findings(model,t,language) {
             ${item.evidenceSteps?.length > 1 ? `<p>${h(format(t.xOccurrences,{n:item.evidenceSteps.length}))}</p>` : ""}
             ${receipt ? `<div class="toolbar">${frameButtons(step.id,receipt,receiptIndex,t,busy)}</div>` : ""}
             ${evidence ? `<div class="x-finding-evidence">${frameEvidence(evidence,t)}</div>` : ""}
-            ${item.kind === "failure" ? retests(item,t) : ""}
+            ${item.kind === "failure" ? retests(item,t,model) : ""}
             ${item.kind === "review" ? `<label class="x-note-editor">${h(t.xNote)}<textarea id="x-note-${i}" rows="2" data-x-note="${h(item.id)}"${off(busy)}>${h(findingNotes.get(item.id) ?? item.note ?? "")}</textarea></label>
                 <div class="toolbar">${action("note",t.xSaveNote,{disabled:busy,attrs})}${action("triage",ignored ? t.xReopen : t.xIgnore,{disabled:busy,attrs})}</div>` : ""}
             <div class="toolbar">
             ${step ? action("traceStep",t.xInspectTrace,{attrs:{"data-id":step.id}}) : ""}
-            ${item.canRecheck ? action("recheck",t.xRecheck,{disabled:!canAct,attrs}) : ""}
-            ${model.explorationCaseRoutes?.findingIds?.includes(item.id) ? action("caseFinding",report.mode==="flow" ? t.xRouteSave : t.xSaveCase,{disabled:busy,attrs})+
+            ${item.canRecheck ? action("recheck",item.pendingRetest ? t.xRecoverRecheck : t.xRecheck,{disabled:!canAct,attrs}) : ""}
+            ${!model.draft && !model.caseReview && model.explorationCaseRoutes?.findingIds?.includes(item.id) ? action("caseFinding",report.mode==="flow" ? t.xRouteSave : t.xSaveCase,{disabled:busy,attrs})+
                 (report.mode!=="flow" && model.cases?.some(c=>c.editable)?action("insertFinding",t.xInsertCase,{disabled:busy,attrs}):"") : ""}
-            ${(item.regression || item.plan) ? action("save",report.mockScenario ? t.xSaveWithGroup : t.xSave,{disabled:busy,attrs}) : ""}</div></div></details>`;
+            ${item.plan ? action("save",report.mockScenario ? t.xSaveWithGroup : t.xSave,{disabled:busy || model.draft || model.caseReview,attrs}) : ""}</div></div></details>`;
         return check ? `<div class="x-finding-selection"${row}>${check}${card}</div>` : card;
     }).join("");
 }
@@ -352,13 +360,18 @@ function reportView(model,t,exportClip,language) {
     }
     if (model.explorationEvidence?.id===r.id) findingEvidence.set(model.explorationEvidence.stepId,model.explorationEvidence);
     const running=["ready","running"].includes(r.status), paused=r.status==="paused";
-    const outcome=guided ? guidedOutcome(r,t) : status(r.status,t);
+    const outcome=model.explorationStopping ? t.xStopping : model.explorationRetest ? t.xRechecking :
+        guided ? guidedOutcome(r,t) : status(r.status,t);
     const reason=r.reason?.trim();
     const repeatsOutcome=reason && reason.replace(/[。.!]$/,"")===outcome.replace(/[。.!]$/,"");
     const explainStop=reason && (!guided || (r.routeStop!=="positionsExplored" && !repeatsOutcome));
-    const connected=model.device && (!r.device || model.device===r.device) && model.devices.includes(model.device);
-    const actions=running ? action("pause",t.xPause) + action("stop",t.xStop) : paused ?
-        action("resume",t.xResume,{primary:true,disabled:!connected || model.busy}) + action("stop",t.xStop) :
+    const connected=!model.deviceDisconnected && model.device && (!r.device || model.device===r.device) && model.devices.includes(model.device);
+    const canSave=!model.draft && !model.caseReview;
+    const deviceHelp=!connected && (paused || r.findings.some(item=>item.canRecheck));
+    const stopping={disabled:model.explorationStopping};
+    const actions=model.explorationRetest ? action("stop",t.xStopRecheck,stopping) :
+        running ? action("pause",t.xPause,stopping) + action("stop",t.xStop,stopping) : paused ?
+        action("resume",t.xResume,{primary:true,disabled:!connected || model.busy || model.draft}) + action("stop",t.xStop,{disabled:model.busy}) :
         action("new",t.xNew,{primary:!guided,disabled:model.busy});
     const sections = [["coverage",t.xCoverage],["findings",t.xFindings+" · "+r.findings.length],["trace",t.xTrace]];
     if (guided) sections.unshift(["routes",r.routeMode==="fork" ? t.xForkRoutes : t.xRouteComparison]);
@@ -367,16 +380,17 @@ function reportView(model,t,exportClip,language) {
         items: sections.map(([id,label]) => ({id,label,data:{x:"tab",id}})),
     };
     const contents = tab === "routes" ? guidedComparison(model,t) : tab === "findings" ? findings(model,t,language) : tab === "trace" ?
-        trace(r,model.explorationEvidence,t,model.busy,model.explorationCaseRoutes) : coverage(r,t);
+        trace(r,model.explorationEvidence,t,model.busy,canSave ? model.explorationCaseRoutes : undefined) : coverage(r,t);
     const hint = running && ["findings","trace"].includes(tab) && r.steps.length ? `<p class="x-note">${h(t.xPauseForEvidence)}</p>` : "";
     return `<section class="x-explore x-report" data-session="${h(r.status)}"><header class="x-report-head">
         <div class="x-report-heading"><p class="kicker">${h(running || paused ? (guided ? t.xGuided : t.xFree) : t.xReport)}</p>
         <h1>${h((guided && r.source) || r.goal || (running || paused ? t.xExplore : t.xReport))}</h1>
-        ${guided && r.source && r.goal && r.source!==r.goal ? `<p>${h(r.goal)}</p>` : ""}</div>
-        <div class="toolbar">${!guided && model.explorationCaseRoutes?.main && !running ? action("caseMain",t.xSavePathCase,{disabled:model.busy})+
+        ${guided && r.source && r.goal && r.source!==r.goal ? `<p>${h(r.goal)}</p>` : ""}
+        ${r.sourceDigest ? `<small>${h(t.xVersion)} · ${h(r.sourceDigest.slice(0,8))}</small>` : ""}</div>
+        <div class="toolbar">${canSave && !guided && model.explorationCaseRoutes?.main && !running ? action("caseMain",t.xSavePathCase,{disabled:model.busy})+
             (model.cases?.some(c=>c.editable)?action("insertMain",t.xInsertCase,{disabled:model.busy}):"") : ""}${actions}
-            ${guided && r.sourceCase?.uri && !running && !paused ? action("viewSourceCase",t.xRouteSource,{disabled:model.busy}) : ""}
-            ${paused && !connected ? `<small>${h(t.xResumeDevice)}</small>` : ""}</div></header>
+            ${guided && r.sourceCase?.uri && !running && !paused ? action("viewSourceCase",t.xRouteSource,{disabled:model.busy || !canSave}) : ""}
+            ${deviceHelp ? `<small>${h(model.deviceDisconnected ? t.xReconnect : t.xResumeDevice)}</small>` : ""}</div></header>
         ${sessionReadout(r,t,outcome,explainStop ? reason : "")}
         ${!guided && !running && r.steps.length && exportClip ? exportClip(selectedStep) : ""}
         ${tabList(tabs)}${tabPanels(tabs,hint+contents)}
@@ -385,7 +399,9 @@ function reportView(model,t,exportClip,language) {
 
 export function explorationView(model,t,exportClip,language) {
     const current = model.exploration ? reportView(model,t,exportClip,language) : setupView(model,t);
-    return current + explorationHistory(model,t,language);
+    const conflict=model.draft ? (model.recording ? t.xFinishRecording : t.xReviewRecording) : model.caseReview ? t.xCaseDraftOpen : "";
+    const notice=conflict ? `<div class="toolbar x-note"><small>${h(conflict)}</small>${action("returnToTests",t.xGoToDraft)}</div>` : "";
+    return notice + current + explorationHistory(model,t,language);
 }
 
 export function exploreClick(el, model, send, render, t) {
@@ -396,16 +412,22 @@ export function exploreClick(el, model, send, render, t) {
         render();
     }
     if (x==="flow") {
-        if (id && id===model.explorationFlow?.sourceUri && !model.explorationFlow.blockedReason) return true;
+        if (id && id===model.explorationFlow?.sourceUri && !model.explorationFlow.blockedReason) {
+            if (model.explorationFlow.digest && setup.planJson===setup.original)
+                send({type:"explorationFlow",source:"reload",flowId:setup.flowId});
+            return true;
+        }
         send({type:"explorationFlow",source:el.dataset.source,uri:id,description:setup.description.trim()});
     }
+    if (x==="reload") send({type:"explorationFlow",source:"reload",flowId:setup.flowId});
+    if (x==="returnToTests") send({type:"workspaceTab",view:"recordings"});
     if (x==="openSourceCase") send({type:"explorationOpenSourceCase",uri:id});
     if (x==="stopDraft") send({type:"explorationStop"});
     if (x==="update") send({type:"explorationFlow",source:"json",planJson:setup.planJson,name:model.explorationFlow?.name});
     if (x==="start" && !disabledReason(model,t)) {
         const form=el.form;
         if (!form.checkValidity()) { document.getElementById("x-limits").open=true; form.reportValidity(); return true; }
-        send({type:"explorationStart",mode:setup.mode,focus:setup.focus.trim(),maxActions:Number(setup.maxActions),
+        send({type:"explorationStart",device:model.device,mode:setup.mode,focus:setup.focus.trim(),maxActions:Number(setup.maxActions),
             maxMinutes:Number(setup.maxMinutes),...(setup.mode==="flow" && {flowId:setup.flowId,planJson:setup.planJson,checkpoints:[setup.checkpoint]})});
     }
     if (x==="new") {
@@ -463,7 +485,11 @@ export function exploreInput(el, model, t) {
         if (key==="description") {
             document.getElementById("x-prepare").disabled=Boolean(!el.value.trim() || model.explorationWorking || model.busy || model.draft);
         }
-        if (key==="planJson") document.getElementById("x-edited").hidden=el.value===setup.original;
+        if (key==="planJson") {
+            document.getElementById("x-edited").hidden=el.value===setup.original;
+            const reload=document.querySelector('[data-x="reload"]');
+            if (reload) reload.disabled=model.busy || el.value!==setup.original;
+        }
     }
     const reason = disabledReason(model,t);
     document.getElementById("x-start").disabled=Boolean(reason);

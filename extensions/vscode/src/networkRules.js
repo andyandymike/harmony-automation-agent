@@ -1,6 +1,7 @@
 "use strict";
 
 const http = require("node:http");
+const {matchRule} = require("../media/networkRoute");
 const { safeValue, bodyView, headersView, requestView, maxBodyBytes } = require("./networkEvidence");
 
 const reserved = new Set(["connection","keep-alive","proxy-authenticate","proxy-authorization","proxy-connection",
@@ -41,17 +42,6 @@ function checkedHeaders(headers = {}) {
 function expression(value) {
     try {return new RegExp(value,"g");}
     catch {fail("Invalid regular expression.", "正则表达式无效。");}
-}
-
-function matchRule(rule, method, url) {
-    if (rule.enabled === false || (rule.method !== "*" && rule.method !== method)) return false;
-    if (!rule.match) return rule.path === url.pathname;
-    const {field, type, value} = rule.match;
-    const target = field === "url" ? url.href : url.pathname;
-    if (type === "exact") return target === value;
-    if (type === "regex") return expression(value).test(target);
-    const glob = value.split("*").map(part=>part.replace(/[.*+?^$(){}|\[\]\\]/g,"\\$&")).join(".*");
-    return new RegExp("^"+glob+"$").test(target);
 }
 
 function checkMessage(message, isResponse) {

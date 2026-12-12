@@ -3,6 +3,52 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { CaseRunReports } = require("../src/caseRunReport");
+const fs = require("node:fs/promises");
+const path = require("node:path");
+const {tmpdir} = require("node:os");
+
+test("full and offline reports retain the same unconfirmed action as a stopped workbench replay",async t=>{
+    const stateDir=await fs.mkdtemp(path.join(tmpdir(),"ha-stopped-report-"));
+    t.after(()=>fs.rm(stateDir,{recursive:true,force:true}));
+    const id="stopped-run", folder=path.join(stateDir,"runs",id);
+    const entry={id,status:"cancelled",failureMessage:"Run cancelled",plan:{name:"Counter"}};
+    const plan={version:"1",steps:[{command:"press",input:{target:{id:"increment"}}},
+        {command:"deviceGesture",input:{kind:"click",x:12,y:8}},{command:"back",input:{}}]};
+    const record={schema:"harmony-run/1",runId:id,status:"running",frames:["frozen"],
+        receipts:[{kind:"command",path:"steps[0]",command:"press",status:"completed"}],
+        activeStep:{kind:"command",path:"steps[1]",command:"deviceGesture",status:"started",basisFrameId:"frozen"}};
+    await fs.mkdir(folder,{recursive:true});
+    await fs.writeFile(path.join(folder,"plan.json"),JSON.stringify(plan));
+    await fs.writeFile(path.join(folder,"run.json"),JSON.stringify(record));
+    const frames=[],uri={path:"/archive/stopped.html"};
+    let exported;
+    const bench={language:"en",stateDir,state:{runs:[entry]},context:{extensionUri:"extension"},
+        planForEntry:()=>entry.plan,errorMessage:error=>error.message,
+        reportAgent:()=>({call:async(command,request)=>{
+            assert.equal(request.run_id,id);
+            if (command==="report") return {...structuredClone(record),outcome:"unresolved"};
+            assert.equal(command,"inspect");
+            frames.push(request.frame_id);
+            return {nodes:[]};
+        }})};
+    const webview={cspSource:"test",asWebviewUri:()=>"",onDidReceiveMessage(){}};
+    const vscode={Uri:{joinPath:()=>uri},ProgressLocation:{Notification:1},ViewColumn:{Active:1},
+        workspace:{workspaceFolders:[{uri}],fs:{writeFile:async(_,data)=>{exported=data.toString("utf8");}}},
+        window:{createWebviewPanel:()=>({webview,onDidDispose(){}}),showSaveDialog:async()=>uri,
+            withProgress:(_,work)=>work(),showInformationMessage(){},showErrorMessage:error=>assert.fail(error)}};
+    const reports=new CaseRunReports(bench,vscode);
+    await reports.open(id);
+    const {rows}=reports.panels.get(id).model;
+    assert.deepEqual(rows.map(row=>[row.path,row.status]),[["steps[0]","completed"],["steps[1]","unknown"]]);
+    assert.equal(rows[1].before,"frozen");
+    assert.match(webview.html,/Unconfirmed/);
+    // Export without an open panel so the archived evidence has to be read again.
+    await new CaseRunReports(bench,vscode).export(id);
+    assert.match(exported,/Unconfirmed/);
+    assert.match(exported,/id="archived-record-1" data-before="0"/);
+    assert.deepEqual(frames,["frozen"]);
+    assert.deepEqual(JSON.parse(await fs.readFile(path.join(folder,"run.json"),"utf8")),record);
+});
 
 test("single-run export defers archived reads, writes one offline file and freezes only its own evidence", async()=>{
     const id="recorded-run";

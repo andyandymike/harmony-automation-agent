@@ -1260,6 +1260,8 @@ class CaseCompositionEditor {
 
     async handle(message) {
         const b=this.b, v=this.v, action=message.action;
+        if (b.state.deviceDisconnected && ["runExplore","verifyUpdate","revisionRun","revisionVerify"].includes(action))
+            throw new Error(this.words("Reconnect the phone before running this case.","请先重新连接手机，再运行用例。"));
         if (action==="forkCase") return this.forkCase(message);
         if (action==="viewExplorationSource" || action==="reviewBranchDifference") return this.openExplorationSource(message);
         if (["open","reference","references","explore","section","generateDescription","reviseCase","reviseStep"].includes(action)) return this.show(message);

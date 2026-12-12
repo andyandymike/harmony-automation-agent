@@ -17,7 +17,7 @@ function nextName(list,base){
     while(names.has(base+" ("+i+")"))i++;
     return base+" ("+i+")";
 }
-function management(n,w,busy) {
+function management(n,w,busy,currentDrafts) {
     if(!form || form.kind==="rename" && form.owner===n.activeScenarioId) return "";
     const target=n.scenarioLibrary.find(s=>s.id===form.owner);
     if(form.kind!=="create" && !target) return "";
@@ -27,7 +27,7 @@ function management(n,w,busy) {
         w(" Manual mocking will be disabled.","手动模拟将关闭。") : "";
     return `<section class="sc-library-form" aria-labelledby="sc-library-form-title">
         <h3 id="sc-library-form-title">${w(...titles[form.kind])}</h3>
-        ${deleting ? `<p>${html(removal+gatewayChange)}</p>` :
+        ${deleting ? `<p>${html(removal+gatewayChange)}${currentDrafts.has(target.id)?w(" Unsaved changes in this group will be discarded.","删除后会丢弃组内未保存的修改。"):""}</p>` :
             `<label>${w("Rule group name","规则组名称")}<input id="sc-library-name" class="vscode-textfield" value="${html(form.name)}" autocomplete="off"></label>`}
         <div class="sc-extra">${action("sc-confirm",deleting?w("Delete rule group","确认删除规则组"):w(...titles[form.kind]),busy,true)}
             ${action("sc-dismiss",w("Cancel","取消"),busy)}</div></section>`;
@@ -53,7 +53,7 @@ export function shelfView(n,w,busy,currentDrafts) {
             ${html(s.ruleCount)} ${w("rules","条规则")}${currentDrafts.has(s.id)?w(" · Draft"," · 草稿"):""}</small></button>
             ${itemMenuTrigger(w("Rule group actions","规则组操作"),busy)}</li>`).join("")}</ul>
         ${action("load",w("Import rule group","导入规则组"),busy)}
-        ${management(n,w,busy)}</aside>`;
+        ${management(n,w,busy,currentDrafts)}</aside>`;
 }
 export function scenarioTools(n,w,busy,exportWorkflow) {
     const active=n.rulesEnabled!==false && !n.scenario.paused && (!n.gatewayScenarioId || n.gatewayScenarioId===n.activeScenarioId);

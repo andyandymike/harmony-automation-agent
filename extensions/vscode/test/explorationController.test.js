@@ -16,10 +16,10 @@ const {storePresentation} = require("../src/casePresentation");
 
 async function workspace(t) {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), "exploration-workspace-"));
-    t.after(() => fs.rm(directory, { recursive: true, force: true }));
+    t.after(() => fs.rm(directory, { recursive: true, force: true, maxRetries:3 }));
     const calls = [];
     const bench = {
-        language: "en", storage: { fsPath: directory }, stateDir: directory, panel: {}, publish() {},
+        language: "en", text:require("../src/strings").messagesFor("en"), storage: { fsPath: directory }, stateDir: directory, panel: {}, publish() {},
         state: { explorationHistory: [], devices: [] },
         perform: action => action(),
         get agent() {
@@ -58,6 +58,149 @@ test("offline history reads the specific nested receipt and persists manual tria
         ["open","Expected in this build."],["open","Keep this note"],
     ]);
     assert.equal(calls.length, 1);
+});
+
+test("reloading and starting guided exploration verify the source, including moves and unsaved editor updates",async t=>{
+    const {controller,state}=await workspace(t);
+    const uri={scheme:"file",fsPath:path.join(controller.bench.storage.fsPath,"source.json"),toString:()=>"file:///source.json"};
+    const flow=id=>JSON.stringify({version:"1",steps:[{command:"press",input:{target:{id}}},{command:"back"}]});
+    let disk=flow("old"),dirty;
+    const read=()=>{if (!disk) throw Object.assign(new Error("missing"),{code:"ENOENT"});return Buffer.from(disk);};
+    controller.vscode={Uri:{parse:()=>uri},workspace:{fs:{readFile:read,stat:read},openTextDocument:async()=>({
+        isDirty:!!dirty,getText:()=>dirty ?? flow("old")})}};
+    state.device="one";state.devices=["one"];state.cases=[{uri:uri.toString(),name:"Source"}];
+    const starts=[];
+    controller.run=async report=>starts.push(report);
+    const launch=()=>controller.start({mode:"flow",flowId:state.explorationFlow.id,checkpoints:[0]});
+    const reload=()=>controller.handle({type:"explorationFlow",source:"reload",flowId:state.explorationFlow.id});
+    await controller.prepare({source:"case",uri:uri.toString()});
+    await launch();
+    assert.equal(starts[0].sourceDigest,sourceDigest(disk));
+    disk=flow("new");
+    await assert.rejects(launch(),/source case changed/);
+    assert.equal(state.explorationFlow.outdated,true);
+    await reload();
+    assert.deepEqual(state.explorationFlow.defaultCheckpoints,[]);
+    assert.match(state.explorationFlow.changeNotice,/changed operation/);
+    assert.equal(state.explorationFlow.plan.steps[0].input.target.id,"new");
+    await assert.rejects(controller.start({mode:"flow"}),/starting position/);
+    await launch();
+    dirty=flow("edited");
+    await assert.rejects(launch(),/source case changed/);
+    await reload();
+    assert.equal(state.explorationFlow.plan.steps[0].input.target.id,"edited");
+    disk=undefined;
+    await assert.rejects(launch(),/Cannot read/);
+    await reload();
+    assert.ok(state.explorationFlow.blockedReason);
+    assert.deepEqual(starts.map(item=>item.plan.steps[0].input.target.id),["old","new"]);
+});
+
+test("a recording keeps exploration history and note editing available while blocking device tasks",async t=>{
+    const {controller,state,calls}=await workspace(t);
+    const report={id:randomUUID(),status:"completed",mode:"free",steps:[],pages:[],findings:[{id:"note",kind:"review"}]};
+    await controller.save(report);
+    state.mode="workflow";state.draft={location:"preview"};
+    for (const recording of [true,false]) {
+        state.recording=recording;
+        await controller.handle({type:"explorationOpen"});
+        await controller.handle({type:"explorationReport",id:report.id});
+        await controller.handle({type:"explorationTriage",id:report.id,findingId:"note",reviewStatus:"open",note:String(recording)});
+        assert.equal(state.exploration.findings[0].note,String(recording));
+        await controller.handle({type:"explorationNew"});
+        assert.equal(state.exploration,undefined);
+        assert.equal(state.mode,"workflow");
+        await assert.rejects(controller.handle({type:"explorationStart"}),recording?/Recording in progress/:/Save or discard/);
+    }
+    state.draft=undefined;
+    state.caseReview={id:"editing"};
+    await controller.handle({type:"explorationReport",id:report.id});
+    for (const type of ["explorationSave","explorationOpenSourceCase","explorationCase"]) {
+        await assert.rejects(controller.handle({type,id:report.id}),/Finish editing/);
+    }
+    assert.equal(state.mode,"workflow");
+    assert.deepEqual(calls,[]);
+});
+
+test("a new fork preserves the failing check only through its first mismatch, with review before rechecking",async t=>{
+    const {controller,state}=await workspace(t), bench=controller.bench;
+    const selector={id:"language",bundleName:"demo.app"};
+    const frame={frameId:"initial",quality:{complete:true},nodes:[{ref:"@menu",type:"Button",id:"menu",
+        bundleName:"demo.app",text:"Menu",enabled:true,visible:true,clickable:true}]};
+    let allow=false, unstable=false, waiting=false, dispatched="acknowledged", ready, saved;
+    const sent=[];
+    controller.vscode={window:{showSaveDialog:async()=>"saved",showWarningMessage:async(_title,options,confirm)=>{
+        assert.match(options.detail,/English/);assert.match(options.detail,/French/);
+        return allow ? confirm : undefined;
+    }},workspace:{fs:{writeFile:async(_uri,content)=>{saved=JSON.parse(content.toString());}}}};
+    Object.defineProperty(bench,"agent",{value:{call:async(command,input,options)=>{
+        if (command==="start") return {observation:frame};
+        if (command==="observe" || command==="inspect") return frame;
+        if (command!=="run") return {};
+        sent.push(input.plan);
+        if (waiting) {
+            ready();
+            return new Promise((_,reject)=>options.signal.addEventListener("abort",()=>reject(new Error("Stopped")),{once:true}));
+        }
+        return {status:"failed",steps:[
+            {path:"steps[0]",kind:"command",command:input.plan.steps[0].command,status:"completed",result:{action:{dispatched}}},
+            {path:"steps[1]",kind:"assert",status:"completed",result:{status:"failed",selector:unstable?{ref:"@stale"}:selector,
+                property:"text",expected:"English",actual:"French",matches:1}}]};
+    }}});
+    bench.sessionFor=()=>"test";bench.setPlan=async()=>{};
+    state.device="phone";state.devices=["phone"];
+    const run=async(command="press")=>{
+        await controller.prepare({source:"json",planJson:{version:"1",steps:[
+            {command,input:{target:{id:"menu"},...(command==="fill" && {text:"example"})}},
+            {assert:{selector,property:"text",equals:"English"}},{command:"back"}]}});
+        await controller.start({mode:"flow",checkpoints:[2]});
+        assert.equal(state.explorationWorking,false);
+        return state.exploration.findings[0];
+    };
+    const finding=await run();
+    assert.equal(finding.canRecheck,true);
+    assert.equal(finding.regressionPath,"steps[1]");
+    assert.equal(finding.plan.steps.length,2);
+    assert.deepEqual(state.explorationCaseRoutes.findingIds,[finding.id]);
+    const target={id:state.exploration.id,findingId:finding.id};
+    await controller.handle({type:"explorationSave",...target});
+    assert.deepEqual(saved,finding.plan);
+    const retry=()=>controller.handle({type:"explorationRecheck",...target});
+    await retry();
+    assert.equal(sent.length,1);
+    allow=true;state.deviceDisconnected=true;
+    await assert.rejects(retry(),/disconnected/);
+    state.deviceDisconnected=false;
+    await retry();
+    assert.equal(sent.length,2);
+    assert.deepEqual(sent[1].steps,saved.steps);
+    assert.equal(state.exploration.findings[0].retests[0].status,"reproduced");
+    waiting=true;
+    const started=new Promise(resolve=>{ready=resolve;});
+    const pending=retry();
+    await started;
+    assert.equal(state.explorationRetest,finding.id);
+    await controller.handle({type:"explorationStop",id:target.id});
+    await pending;
+    assert.equal(state.exploration.findings[0].retests.at(-1).status,"inconclusive");
+    assert.equal(state.explorationWorking,false);
+    assert.equal(state.explorationRetest,undefined);
+    assert.equal(state.explorationStopping,false);
+    waiting=false;unstable=true;
+    const noLocator=await run();
+    assert.equal(noLocator.canRecheck,false);
+    assert.equal(noLocator.recheckUnavailable,"locator");
+    assert.equal(noLocator.plan,undefined);
+    unstable=false;
+    const noReplay=await run("fill");
+    assert.equal(noReplay.canRecheck,false);
+    assert.equal(noReplay.recheckUnavailable,"action");
+    assert.equal(noReplay.plan,undefined);
+    dispatched="unknown";
+    const uncertain=await run();
+    assert.equal(uncertain.canRecheck,false);
+    assert.equal(uncertain.recheckUnavailable,"action");
+    assert.equal(uncertain.plan,undefined);
 });
 
 test("edited flow checkpoints are prepared from the current draft and preserve its source", async t => {

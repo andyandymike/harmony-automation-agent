@@ -3,9 +3,140 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 const loadWebview = require("../test-support/loadWebview");
-const {caseDefinitions} = require("../src/caseAuthoring");
+const {caseDefinitions,CaseAuthoring} = require("../src/caseAuthoring");
+const {CaseCompositionEditor} = require("../src/caseCompositionEditor");
 const {createBdd} = require("../src/caseBdd");
 const executionSection=open=>({isConnected:true,classList:{contains:cls=>cls==="case-step-execution"},open});
+
+async function caseEditor(t) {
+    const view=await loadWebview("caseAuthoring");
+    const previous=global.document;
+    const field={focus(){},select(){}};
+    global.document={getElementById:()=>field,querySelector:()=>field,querySelectorAll:()=>[]};
+    t.after(()=>{global.document=previous;});
+    const model={tool:"recordings",devices:[]};
+    const bench={state:model,language:"zh-CN"};
+    const author=bench.caseAuthoring=new CaseAuthoring(bench,{});
+    const composition=bench.composition=new CaseCompositionEditor(bench,{});
+    const messages=[];
+    const send=message=>messages.push(message);
+    const render=()=>view.caseReviewView(model,bench.language);
+    return {view,bench,author,composition,model,messages,render,
+        open:args=>view.openCaseEditor(args,model,send,render),
+        click:dataset=>view.caseEditorClick({dataset},model,send,render),
+        input:(key,value)=>view.caseEditorInput({dataset:{bddField:key},type:"text",value},model,send,render),
+        submit:()=>view.caseEditorSubmit({target:{hasAttribute:()=>true},preventDefault(){}},model,send)};
+}
+
+test("discarding one form preserves applied changes and the entire draft needs a matching explicit confirmation",async t=>{
+    const {author,model,click,render,input,submit,messages}=await caseEditor(t);
+    author.begin({name:"Profile",source:"workflow",plan:{version:"1",steps:[{command:"back"},{command:"back"}]}});
+    const edit=path=>click({bdd:"edit",area:"stepDetails",path});
+    edit("steps[0]");
+    input("name","Applied");
+    submit();
+    await author.edit(messages.pop());
+    assert.equal(model.caseReview.dirty,true);
+    edit("steps[1]");
+    input("name","Unsaved");
+    assert.match(render(),/data-area="name" disabled/);
+    click({bdd:"edit",area:"name"});
+    assert.match(render(),/value="Unsaved"/);
+    click({type:"caseCancel"});
+    assert.match(render(),/放弃全部修改并退出/);
+    assert.doesNotMatch(render(),/保存并退出/);
+    click({bdd:"continue"});
+    assert.match(render(),/value="Unsaved"/);
+    click({bdd:"cancel"});
+    assert.match(render(),/放弃本次编辑/);
+    click({bdd:"discard"});
+    assert.match(render(),/Applied/);
+    assert.doesNotMatch(render(),/Unsaved/);
+    assert.deepEqual(messages,[]);
+    const {id,revision}=model.caseReview;
+    author.requestCancel({id,revision});
+    author.requestCancel({id,revision:revision-1,discard:true});
+    assert.equal(model.caseReview.id,id);
+    click({type:"caseCancel"});
+    assert.match(render(),/保存并退出/);
+    click({bdd:"saveExit"});
+    assert.equal(messages.pop().type,"caseSave");
+    click({type:"caseCancel"});
+    click({bdd:"discard"});
+    author.requestCancel(messages.pop());
+    assert.equal(model.caseReview,undefined);
+    author.create();
+    render();
+    click({type:"caseCancel"});
+    author.requestCancel(messages.pop());
+    assert.equal(model.caseReview,undefined);
+});
+
+test("switching phones preserves a form, drops the old candidate and blocks disconnected reads and trials",async t=>{
+    const {author,bench,composition,model,open,click,render,input,messages}=await caseEditor(t);
+    const {compositionPage}=await loadWebview("caseComposition");
+    model.devices=["phone1","phone2"];
+    author.create();
+    const {id,revision}=model.caseReview;
+    const {editor}=await composition.prepareStep({kind:"action",id,revision,path:"steps",side:"after"});
+    open(editor);
+    input("timeout","1300");
+    assert.match(render(),/工作台顶部选择手机/);
+    const scans=[];
+    bench.observe=async()=>{
+        const name=model.device;
+        scans.push(name);
+        model.page={complete:true,nodes:[{label:name,id:name,pressable:true,visible:true,
+            selector:{id:name},attributes:{id:name},bounds:{left:1,top:2,right:30,bottom:40}}]};
+    };
+    model.device="phone1";
+    click({bdd:"scan"});
+    const liveRequest=messages.pop();
+    await author.loadTargets(liveRequest);
+    click({bdd:"pick",target:"0"});
+    assert.match(render(),/已选控件 · phone1/);
+    model.device="phone2";
+    author.invalidateLiveTargets();
+    assert.match(render(),/value="1300"/);
+    assert.doesNotMatch(render(),/phone1/);
+    await author.loadTargets(liveRequest);
+    assert.match(render(),/phone2/);
+    assert.doesNotMatch(render(),/已选控件 · phone2/);
+    model.deviceDisconnected=true;
+    author.invalidateLiveTargets();
+    assert.match(render(),/id="bdd-scan"[^>]+disabled/);
+    assert.match(render(),/重新连接/);
+    await assert.rejects(author.loadTargets(liveRequest),/重新连接/);
+    model.caseComposition={mode:"explore",viewId:"page",description:{text:"Open menu"}};
+    const page=compositionPage(model,"zh-CN");
+    assert.match(page,/data-compose="runExplore"[^>]+disabled/);
+    assert.match(page,/重新连接/);
+    for (const action of ["runExplore","verifyUpdate","revisionRun","revisionVerify"])
+        await assert.rejects(composition.handle({action}),/重新连接/);
+    assert.deepEqual(scans,["phone1","phone2"]);
+    assert.equal(model.caseReview.id,id);
+    assert.equal(model.caseReview.revision,revision);
+    model.deviceDisconnected=false;
+    await author.loadTargets(liveRequest);
+    assert.deepEqual(scans,["phone1","phone2","phone2"]);
+});
+
+test("only unresolved work is labelled a draft, including a new case with feedback but no steps",async t=>{
+    const {author,render}=await caseEditor(t);
+    const check={selector:{id:"home"},property:"visible",equals:true};
+    const review=extra=>{author.begin({name:"Case",source:"workflow",plan:{version:"1",steps:[{command:"back"}],...extra}});return render();};
+    for (const plan of [{},{preconditions:[check]}]) {
+        const body=review(plan);
+        assert.match(body,/保存为工作台用例/);
+        assert.match(body,/工作台可运行。 尚无最终断言。/);
+        assert.doesNotMatch(body,/保存用例草稿/);
+    }
+    assert.doesNotMatch(review({goals:[check]}),/尚无最终断言/);
+    assert.match(review({preconditions:[check],goals:[check]}),/保存测试用例/);
+    const pending=review({editNote:"Add a check",steps:[]});
+    assert.match(pending,/保存草稿/);
+    assert.doesNotMatch(pending,/工作台可运行/);
+});
 
 test("step details keep a generated summary editable without pinning it or fetching controls until requested",async t=>{
     const view = await loadWebview("caseAuthoring");

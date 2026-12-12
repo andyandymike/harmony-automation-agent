@@ -200,10 +200,11 @@ function recordList(rows, record, result, favorites, w, lang) {
                 aria-pressed="${favorites.has(row.id)}" aria-label="${html(w("Favorite ","收藏 ")+row.path)}">${favorites.has(row.id)?"★":"☆"}</button>
             ${itemMenuTrigger(w("Request actions","请求操作"),false,row.id===record.id?undefined:-1)}`}</div>`;}).join("")}</div></section>`;
 }
-function scopeNotes(n,w) {
+function scopeNotes(n,w,busy) {
+    const back=n.returnTo ? button("backrun",w("Return to step","返回步骤"),{quiet:true,disabled:busy}) : "";
     return `${n.stepLabel ? `<div class="net-context">${html(n.stepLabel)} · ${n.range ? w("Requests in this step’s time window","本步骤时段的请求") :
-        w("This step has no recorded time window","本步骤缺少时间戳")} ${button("all",w("Show all","查看全部"))} ${n.returnTo ? button("backrun",w("Return to step","返回步骤")) : ""}</div>` :
-        n.returnTo ? `<div class="net-context">${html(n.originStep || "")} ${button("backrun",w("Return to step","返回步骤"))}</div>` : ""}`;
+        w("This step has no recorded time window","本步骤缺少时间戳")} ${button("all",w("Show all","查看全部"),{disabled:busy})} ${back}</div>` :
+        n.returnTo ? `<div class="net-context">${html(n.originStep || "")} ${back}</div>` : ""}`;
 }
 const sourceIcons = {
     arkweb: '<rect x="2" y="4" width="20" height="16" rx="2"/><path d="M2 9h20m-16-2h1m2 0h1m3 5-3 3 3 3"/>',
@@ -214,8 +215,12 @@ function captureSources(model,n,w,empty) {
         help:n.arkweb || w("Connect to a forwarded ArkWeb debug port.","通过已转发到本机的调试端口读取网页请求。")};
     const har = {id:"har",label:w("Import HAR","导入 HAR"),help:w("Inspect a saved capture from disk.","打开本地抓包文件，离线查看请求。")};
     const actions = [har,web];
+    if (model.deviceDisconnected && !n.arkweb) {
+        web.disabled=true;
+        web.help=w("Reconnect the phone before attaching ArkWeb.","请先重新连接手机，再连接 ArkWeb。");
+    }
     if (!empty) return `<details id="net-add-source" class="net-source-actions"><summary${n.arkweb?' title="'+html(n.arkweb)+'"':""}>${n.arkweb?w("ArkWeb connected","ArkWeb 已连接"):w("Add source","添加来源")}</summary>
-        <div class="net-source-menu">${actions.map(action => button(action.id,action.label,{disabled:model.busy})).join("")}</div></details>`;
+        <div class="net-source-menu">${actions.map(action => button(action.id,action.label,{disabled:model.busy||action.disabled,title:action.help})).join("")}</div></details>`;
     return `<section class="net-intake"><h2>${n.arkweb ? w("Waiting for ArkWeb requests","等待 ArkWeb 请求") : w("Other request sources","其他请求来源")}</h2>
         <div class="net-source-list">${actions.map(action => `<button type="button" data-net="${action.id}" class="net-source-option" ${model.busy || action.disabled ? "disabled" : ""}>
             <svg width="20" height="20" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">${sourceIcons[action.id]}</svg>
@@ -293,7 +298,7 @@ export function trafficView(model,n,w,lang,renderEditor,hasRuleDraft) {
             button("undoClearTraffic",w("Undo clear","撤销清空"),{id:n.clearedHistory,quiet:true,disabled:model.busy}),
         n.removedFavorite && !favorites.has(n.removedFavorite) && button("undoFavorite",w("Undo removal from favorites","撤销取消收藏"),{id:n.removedFavorite,quiet:true})].filter(Boolean);
     const context = batch ? `<div class="net-context">${html(batch.label)} · ${w("Requests in this batch","本次请求")}
-        ${button("previousList",w("Back to previous list","返回之前的列表"),{id:previousList.entryBatchId})}</div>` : scopeNotes(n,w);
+        ${button("previousList",w("Back to previous list","返回之前的列表"),{id:previousList.entryBatchId})}</div>` : scopeNotes(n,w,model.busy);
     const notes = context + (undos.length?`<aside class="net-undo" role="status">${undos.join("")}</aside>`:"");
     const activity=captureActivity(n,retained,batch,w,lang);
     const listFooter=activity ? `<div class="net-list-only">${activity}</div>` : "";

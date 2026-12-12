@@ -17,7 +17,10 @@ const words = {
     matches:["matches","个匹配"], matchesOne:["1 match","1 个匹配"], noMatch:["No matches in this snapshot","当前快照未匹配到控件"],
     selected:["selected control","当前选中控件"], other:["different control","其他控件"],
     includesSelected:["includes selected control","包含当前选中控件"], excludesSelected:["excludes selected control","未匹配当前选中控件"],
-    useLocator:["Observe or add to a workflow","观察属性或加入流程"],
+    matchedControl:["Locator match","定位器匹配结果"], switchControl:["Select matched control","切换到匹配控件"],
+    needsMatch:["Use a unique locator in a complete snapshot to watch properties or add steps.","请在完整快照中唯一定位控件，再观察属性或加入步骤。"],
+    noPress:["This control does not support pressing.","此控件不支持点按。"],
+    restore:["Restore suggested locator","恢复建议定位器"],
     operateSelected:["Operate selected control","操作选中控件"],
     casePick:["Click to select. Right-click to choose overlapping controls.","单击选取，右键可选重叠控件。"],
     caseNone:["No unique locator for this action at this point.","此处没有适用于当前动作的唯一定位器。"],
@@ -29,6 +32,14 @@ const words = {
     bad:["Invalid locator. Use a JSON object with native selector fields.","定位器无效，请输入包含原生定位字段的 JSON 对象。"],
     watch:["Watched properties","固定观察的属性"], unpin:["Unwatch","取消观察"], saved:["Open snapshot","查看快照"],
     sample:["Switch to the live phone to update watched properties automatically.","切回实时操作后，固定观察的属性会自动刷新。"],
+    editing:["Automatic updates paused while editing.","正在输入，固定观察已暂停刷新。"],
+    pendingText:["Automatic updates paused. Clear the replacement text to resume.","固定观察已暂停刷新。清空替换文本后恢复。"],
+    pendingLocator:["Automatic updates paused. Fix or restore the locator to resume.","固定观察已暂停刷新。修正或恢复定位器后继续。"],
+    recording:["Recording in progress. Stop and review it before editing this workflow.","正在录制。结束录制并处理草稿后才能编辑元素流程。"],
+    pendingDraft:["Save or discard the recording draft before editing this workflow.","请先保存或放弃录制草稿，再编辑元素流程。"],
+    backToRecording:["Back to recording","返回录制"], reviewDraft:["Review draft","处理录制草稿"],
+    editingCase:["Save or exit the open case before saving this workflow.","请先保存或退出正在编辑的用例，再保存元素流程。"],
+    backToCase:["Back to case","返回用例"],
     steps:["Workflow draft","流程草稿"], remove:["Remove","移除"], save:["Save workflow","保存流程"],
     unknown:["Unavailable","未采集"], absent:["matches","个匹配"], attrsHint:["Select a control in the picture or list.","点击手机画面或从列表选择控件。"],
     busy:["Reading screen","正在读取画面"], pic:["Screen snapshot","画面快照"], copyDone:["Locator copied.","已复制定位器。"],
@@ -40,19 +51,34 @@ const w=k=>words[k][/^zh/i.test(language)?1:0];
 const btn=(key,action,off=false,attrs="")=>'<button type="button" class="button" data-el="'+action+'" '+(off?'disabled':'')+' '+attrs+'>'+escape(w(key))+'</button>';
 const send=(type,extra={})=>vscode.postMessage({type,...extra});
 const validNode=()=>tested.matches?.length===1 && model?.page?.complete ? tested.matches[0] : undefined;
+const workflowLocked=()=>Boolean(model.busy || model.draft);
+const phoneReady=()=>Boolean(model?.device && !model.deviceDisconnected && model.devices.includes(model.device));
 const casePicker=()=>{
     const picker = model?.caseReview?.stepTargets;
     if (!picker?.picture || model.deviceDisconnected || picker.picture.device!==model.device || !model.devices.includes(model.device)) return;
     if (model.tool==="recordings") return picker;
 };
 
+function samplingPause() {
+    if (!model?.elements?.watches?.length || model.elements.picking || model.tool!=="inspect") return "";
+    if (["replacement","el-locator"].includes(document.activeElement?.id)) return w("editing");
+    if ($("replacement")?.value) return w("pendingText");
+    if ($("el-locator") && selected && edit!==selected.suggestion && !tested.locator) return w("pendingLocator");
+    return "";
+}
+
+function refreshSamplingHint() {
+    const hint=$("el-sampling-pause");
+    if (hint) hint.textContent=samplingPause();
+}
+
 export function bindElements(onRender,onSelect,{selectCaseTarget,endCasePick}={}) {
     render=onRender; choose=onSelect;
     $("element-pick-mode").addEventListener("click",()=>{
-        if (!model?.elements?.picking) send("elementMode",{picking:true});
+        if (phoneReady() && !model.elements?.picking) send("elementMode",{picking:true});
     });
     $("element-operate-mode").addEventListener("click",()=>{
-        if (model?.elements?.picking) send("elementMode",{picking:false});
+        if (phoneReady() && model.elements?.picking) send("elementMode",{picking:false});
     });
     const canvas=$("element-overlay");
     new ResizeObserver(paint).observe(canvas);
@@ -104,22 +130,28 @@ export function bindElements(onRender,onSelect,{selectCaseTarget,endCasePick}={}
     $("element-photo").addEventListener("error",()=>{
         if (casePicker()) $("element-picker-message").textContent=w("casePhotoError");
     });
+    document.addEventListener("focusin",refreshSamplingHint);
+    document.addEventListener("focusout",()=>queueMicrotask(refreshSamplingHint));
     setInterval(()=>{
-        if (!document.hidden && model?.tool==="inspect" && !model.busy && !model.deviceDisconnected &&
-            !model.elements?.picking && model.elements?.watches.length)
+        if (!document.hidden && model?.tool==="inspect" && !model.busy && phoneReady() &&
+            !model.elements?.picking && model.elements?.watches.length && !samplingPause())
             send("elementSample");
     },2500);
 }
 
 export function elementMenuItems(ref) {
     const page=model?.page;
-    if(model?.busy || model?.tool!=="inspect" || !page?.elements) return [];
+    if(model?.busy || !phoneReady() || model.tool!=="inspect" || !page?.elements) return [];
     const node=page.nodes.find(item=>item.ref===ref);
     if (!node) return [];
-    const locator=(selected?.ref===ref && tested.locator) || suggestLocator(page.nodes,node);
+    // A tree or picture menu refers to the clicked control, even when the locator editor points elsewhere.
+    const locator=(selected?.ref===ref && validNode()?.ref===ref && tested.locator) || suggestLocator(page.nodes,node);
     if (!locator) return [];
     const candidates=selectNodes(page.nodes,locator);
-    const item=(key,type)=>({label:w(key),run:()=>send(type,{frameId:page.frameId,locator})});
+    const item=(key,type)=>({label:w(key),run:()=>{
+        if (!model.busy && phoneReady() && model.page?.frameId===page.frameId &&
+            (type!=="elementStep" || !model.draft)) send(type,{frameId:page.frameId,locator});
+    }});
     return [item("copy","elementCopy"),
         !model.draft && page.complete && node.pressable && candidates.length===1 && candidates[0]===node &&
             item("step","elementStep")];
@@ -127,10 +159,10 @@ export function elementMenuItems(ref) {
 
 export function updateElements(next,lang,t) {
     const switched = model?.device!==next.device;
-    if (switched) { selected=edit=hover=undefined; tested={}; }
     model=next;language=lang;
+    if (switched || !phoneReady()) { selected=edit=hover=undefined; tested={}; }
     const pick=$("element-pick-mode"),operate=$("element-operate-mode");
-    const inspect=next.tool==="inspect" && !next.deviceDisconnected && next.devices.includes(next.device);
+    const inspect=next.tool==="inspect" && phoneReady();
     const picking=inspect && !!next.elements?.picking;
     const casePick = casePicker();
     $("case-pick-controls").hidden=!casePick;
@@ -230,12 +262,18 @@ export function selectElement(node,manual=false) {
         paint();
         return;
     }
-    if(manual || !selected || selected.ref!==node.ref && selected.frameId===model.page.frameId) {
-        const suggestion=suggestLocator(model.page.nodes,node);
-        edit=suggestion ? JSON.stringify(suggestion,null,2) : "{}";
-    }
-    selected={ref:node.ref,frameId:model.page.frameId,locator:suggestLocator(model.page.nodes,node)};
-    validate();paint();
+    const {page}=model;
+    const locator=suggestLocator(page.nodes,node);
+    const suggestion=locator ? JSON.stringify(locator,null,2) : "{}";
+    const sameFrame=selected && selected.frameId===page.frameId;
+    const switchingToMatch=sameFrame && selected.ref!==node.ref && validNode()?.ref===node.ref;
+    const sameNode=sameFrame ? selected.ref===node.ref : rebindElement(page)?.ref===node.ref;
+    if (!switchingToMatch && (manual || !sameNode || edit===selected?.suggestion)) edit=suggestion;
+    validate();
+    const unique=page.complete && locator &&
+        (edit===suggestion ? tested.matches : selectNodes(page.nodes,locator))?.length===1;
+    selected={ref:node.ref,frameId:page.frameId,locator:unique ? locator : undefined,suggestion};
+    paint();
 }
 
 export function rebindElement(page) {
@@ -254,48 +292,62 @@ export function elementControls(node,actions) {
     const disabled=Boolean(model.busy);
     const copied=model.elements?.copied;
     const sameCopy=copied && copied.frameId===model.page.frameId && copied.key===JSON.stringify(tested.locator);
+    const target=escape(nodeName(node));
     return (chain.length?'<nav class="el-crumbs">'+chain.join(' › ')+'</nav>':'')+
       '<section class="el-locator"><div class="el-locator-head"><label for="el-locator">'+w("locator")+'</label>'+
+      '<button type="button" class="el-inline-action" data-el="restore" '+(edit===selected.suggestion?'hidden':'')+'>'+w("restore")+'</button>'+
       '<button type="button" class="el-inline-action" data-el="copy" '+(disabled||!tested.locator?'disabled':'')+'>'+w("copy")+'</button></div>'+
       '<textarea id="el-locator" spellcheck="false" rows="3" aria-describedby="el-locator-result">'+escape(edit)+'</textarea>'+
       '<div class="el-result-line"><span id="el-locator-result" role="status" data-result="'+locatorState()+'">'+escape(outcome())+'</span>'+
       '<span id="el-copy-result" role="status">'+(sameCopy?w("copyDone"):'')+'</span></div></section>'+
-      '<section class="el-observable"><h2>'+w("props")+'</h2><div id="el-observable">'+propertyRows()+'</div></section>'+
-      '<details id="el-attributes"><summary>'+w("attrs")+'</summary>'+
+      '<section class="el-observable" id="el-observable">'+matchedControls()+'</section>'+
+      '<details id="el-attributes"><summary>'+w("attrs")+' · '+target+'</summary>'+
       '<dl class="el-properties">'+props.join("")+'</dl></details>'+
-      (node.pressable?'<div class="el-step">'+btn("step","step",disabled||!validNode()?.pressable)+'</div>':'')+
-      (actions?'<details id="el-device-actions"><summary>'+w("operateSelected")+'</summary><div class="node-actions">'+actions+'</div></details>':'');
+      (actions?'<details id="el-device-actions"><summary>'+w("operateSelected")+' · '+target+'</summary><div class="node-actions">'+actions+'</div></details>':'');
 }
 function locatorState() {
     if (!tested.matches) return "invalid";
     return selected && validNode()?.ref === selected.ref ? "matched" : "unresolved";
+}
+function nodeName(node) {
+    const label=node.label || node.type || node.ref;
+    const name=node.id && node.id!==label ? label+" ("+node.id+")" : label;
+    const duplicates=model.page.nodes.filter(other=>other.ref!==node.ref && other.label===label && other.id===node.id);
+    if(duplicates.length) {
+        const parent=model.page.nodes.find(other=>other.ref===node.parent);
+        if(parent && !duplicates.some(other=>other.parent===node.parent)) return (parent.label || parent.id || parent.ref)+" › "+name;
+        return name+" ("+node.ref+")";
+    }
+    return name;
 }
 function outcome() {
     const matches=tested.matches;
     if(!matches) return w("bad");
     const partial=model.page.complete?"":" · "+w("partial");
     if(!matches.length) return w("noMatch")+partial;
-    const name=node=>{
-        const label=node.label || node.type || node.ref;
-        if(node.id && node.id!==label) return label+" ("+node.id+")";
-        if(model.page.nodes.some(other=>other.ref!==node.ref && other.label===label)) {
-            const parent=model.page.nodes.find(other=>other.ref===node.parent);
-            if(parent) return (parent.label || parent.id || parent.ref)+" › "+label;
-        }
-        return label;
-    };
     const includes=matches.some(node=>node.ref===selected?.ref);
-    if(matches.length===1) return [w("matchesOne"),name(matches[0]),w(includes?"selected":"other")].join(" · ")+partial;
-    const preview=new Intl.ListFormat(language,{style:"short"}).format(matches.slice(0,3).map(name));
+    if(matches.length===1) return [w("matchesOne"),nodeName(matches[0]),w(includes?"selected":"other")].join(" · ")+partial;
+    const preview=new Intl.ListFormat(language,{style:"short"}).format(matches.slice(0,3).map(nodeName));
     return [matches.length+" "+w("matches"),preview+(matches.length>3?"…":""),w(includes?"includesSelected":"excludesSelected")].join(" · ")+partial;
 }
-function propertyRows() {
-    const values=validNode()?.attributes;
+function matchedControls() {
+    const node=validNode();
+    if (!node) return '<p class="muted">'+w("needsMatch")+'</p>';
+    const name=nodeName(node), different=node.ref!==selected.ref;
+    return '<div class="el-match-head"><h2>'+w("matchedControl")+' · '+escape(name)+'</h2>'+
+        (different ? btn("switchControl","switchControl",model.busy) : "")+'</div>'+
+        '<h3>'+w("props")+'</h3>'+propertyRows(node,name)+
+        '<div class="el-step">'+(node.pressable ? '<button type="button" class="button" data-el="step"'+
+            (workflowLocked()?' disabled':'')+'>'+w("step")+' · '+escape(name)+'</button>' :
+            '<small class="muted">'+w("noPress")+'</small>')+'</div>';
+}
+function propertyRows(node,name) {
+    const values=node.attributes;
     const available=properties.filter(property=>values?.[property]!=null);
     if (!available.length) return '<p class="muted">'+escape(w("attrsHint"))+'</p>';
     return '<dl class="el-property-rows">'+available.map(property=>{
         const action=(label,command)=>'<button type="button" class="el-inline-action" data-el="'+command+'" data-property="'+property+'" aria-label="'+
-            escape(w(label)+" · "+property)+'" '+(model.busy?'disabled':'')+'>'+w(label)+'</button>';
+            escape(w(label)+" · "+name+" · "+property)+'" '+(model.busy || command==="assert" && model.draft?'disabled':'')+'>'+w(label)+'</button>';
         return '<div><dt><code>'+property+'</code></dt><dd><code>'+escape(JSON.stringify(values[property]))+'</code>'+
             '<span>'+action("pin","watch")+action("check","assert")+'</span></dd></div>';
     }).join("")+'</dl>';
@@ -332,7 +384,8 @@ export function elementsFooter(onPreviewNode,inspection="") {
             (preview ? '<div class="el-watch-locator" data-selection-detail><small>'+w("locator")+'</small> <code>'+escape(JSON.stringify(watch.locator))+'</code></div>' : '')+history+'</li>';
     }).join("");
     const revision=view.stepsRevision || 0;
-    elementStepSelection.update(revision,view.steps.map((_,i)=>i),model.busy || Boolean(model.draft));
+    const locked=workflowLocked();
+    elementStepSelection.update(revision,view.steps.map((_,i)=>i),locked);
     const stepTools=elementStepSelection.tools(pair,[{id:"remove",label:pair("Delete selected","删除所选"),
         message:ids=>({type:"elementRemoveSelected",indices:ids.map(Number),revision})}],{
         onPreview:id=>{
@@ -343,31 +396,54 @@ export function elementsFooter(onPreviewNode,inspection="") {
     const steps=view.steps.map((step,i)=>'<li'+elementStepSelection.row(i)+'>'+
         elementStepSelection.checkbox(i,pair("Select step ","选择步骤 ")+(i+1))+
         '<code>'+escape(JSON.stringify(step))+'</code> '+
-        (elementStepSelection.active ? '' : btn("remove","remove",model.busy,'data-index="'+i+'"'))+'</li>').join("");
+        (elementStepSelection.active ? '' : btn("remove","remove",locked,'data-index="'+i+'"'))+'</li>').join("");
     const undo=view.removedSteps?.length ? '<button type="button" class="button" data-el="undoRemoval"'+
-        (model.busy || model.draft ? ' disabled' : '')+'>'+pair("Undo deletion","撤销删除")+'</button>' : "";
-    const watchPanel=watches ? '<section class="el-group el-watch-panel"><h2>'+w("watch")+'</h2>'+(view.picking ? '<p>'+w("sample")+'</p>' : '')+tools+'<ul>'+watches+'</ul></section>' : '';
-    return (view.picking ? inspection+watchPanel : watchPanel+inspection)+
+        (locked ? ' disabled' : '')+'>'+pair("Undo deletion","撤销删除")+'</button>' : "";
+    const hint=view.picking ? '<p>'+w("sample")+'</p>' : '<p id="el-sampling-pause" role="status">'+samplingPause()+'</p>';
+    const watchPanel=watches ? '<section class="el-group el-watch-panel"><h2>'+w("watch")+'</h2>'+hint+tools+'<ul>'+watches+'</ul></section>' : '';
+    const caseConflict=Boolean(!model.draft && model.caseReview && steps);
+    const reason=model.draft || caseConflict ? '<div class="el-draft-notice"><span role="status">'+w(caseConflict?"editingCase":model.recording?"recording":"pendingDraft")+'</span>'+
+        '<button type="button" class="button" data-type="workspaceTab" data-view="recordings"'+(model.busy?' disabled':'')+'>'+
+        w(caseConflict?"backToCase":model.recording?"backToRecording":"reviewDraft")+'</button></div>' : '';
+    if (watches && !view.picking) queueMicrotask(refreshSamplingHint);
+    return reason+(view.picking ? inspection+watchPanel : watchPanel+inspection)+
         (steps || undo ? '<section class="el-group"><h2>'+w("steps")+'</h2>'+stepTools+undo+'<ol>'+steps+'</ol>'+
-            (steps ? btn("save","save",model.busy) : "")+'</section>' : '');
+            (steps ? btn("save","save",locked || caseConflict) : "")+'</section>' : '');
 }
 
 export function elementInput(input) {
+    if (input.id==="replacement") refreshSamplingHint();
     if(input.id!=="el-locator") return false;
     edit=input.value;validate();
     const result=$("el-locator-result");
     result.textContent=outcome();
     result.dataset.result=locatorState();
     $("el-copy-result").textContent="";
-    $("el-observable").innerHTML=propertyRows();
-    for(const [action,bad] of [["copy",!tested.locator],["step",!validNode()?.pressable]]) {
-        const button=document.querySelector('[data-el="'+action+'"]'); if(button)button.disabled=model.busy||bad;
-    }
+    $("el-observable").innerHTML=matchedControls();
+    const copy=document.querySelector('[data-el="copy"]'), restore=document.querySelector('[data-el="restore"]');
+    if (copy) copy.disabled=model.busy||!tested.locator;
+    if (restore) restore.hidden=edit===selected.suggestion;
+    refreshSamplingHint();
     paint();return true;
 }
 
 export function elementClick(button) {
     const action=button.dataset.el;if(!action) return false;
+    if (action==="restore" && selected) {
+        const input=$("el-locator");
+        input.value=selected.suggestion;
+        elementInput(input);
+        input.focus();
+        return true;
+    }
+    if (model.busy || !phoneReady() || button.disabled || (action==="save" && model.caseReview)) return true;
+    if (action==="switchControl") {
+        const match=validNode();
+        if (match) choose(match.ref);
+        return true;
+    }
+    if (model.draft && ["step","assert","remove","save","undoRemoval"].includes(action)) return true;
+    if (["step","assert","watch"].includes(action) && !validNode()) return true;
     const type="element"+action[0].toUpperCase()+action.slice(1);
     send(type,{frameId:model.page?.frameId,locator:tested.locator,property:button.dataset.property,
         id:button.dataset.id,index:Number(button.dataset.index),...(action==="undoRemoval" && {revision:model.elements?.stepsRevision || 0})});

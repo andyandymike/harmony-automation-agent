@@ -2,7 +2,7 @@
   "name": "harmony-agent-workbench",
   "displayName": "Harmony Agent",
   "description": "%extension.description%",
-  "version": "0.20.33",
+  "version": "0.20.34",
   "publisher": "harmony-automation-agent",
   "license": "MIT",
   "repository": {
@@ -23,7 +23,7 @@
   "activationEvents": ["onStartupFinished"],
   "scripts": {
     "test": "node --test",
-    "package": "npx --yes @vscode/vsce@4.1.1 package --no-dependencies"
+    "package": "npx --yes @vscode/vsce@4.1.1 package --no-dependencies --baseContentUrl https://github.com/andyandymike/harmony-automation-agent/blob/main/extensions/vscode/"
   },
   "contributes": {
     "mcpServerDefinitionProviders": [

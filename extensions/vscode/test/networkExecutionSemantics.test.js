@@ -21,7 +21,7 @@ async function controller(t,vscode={},options,{withGroup=true}={}){
         await host.handle({type:"networkApply",scenario:exampleScenario()});
         await host.handle({type:"networkScenarioSelect",id:host.activeScenarioId});
     }
-    t.after(async()=>{await host.close();await fs.rm(dir,{force:true,recursive:true});});
+    t.after(async()=>{await host.close();await fs.rm(dir,{force:true,recursive:true,maxRetries:4});});
     return host;
 }
 function mappedPhones(){

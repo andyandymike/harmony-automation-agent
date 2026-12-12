@@ -541,6 +541,8 @@ class CaseRepair {
         const b = this.b, item = this.pending, view = b.state.repair;
         if (!item || message.id!==view?.id || ![view.id,view.trial].includes(b.state.run?.entry.id) ||
             !["proposed","failed"].includes(view.stage)) return;
+        if (b.state.deviceDisconnected) throw new Error(this.word(
+            "Reconnect the phone before trying this repair.","请先重新连接手机，再试跑修复。"));
         if (item.issue==="ruleSteps") throw new Error(this.word("The pytest runner cannot verify inline rule-group steps.",
             "pytest 不能验证用例内的规则组步骤。"));
         if (item.issue) throw new Error(item.issue==="start" ?

@@ -5,6 +5,28 @@ const path = require("node:path");
 
 const journalPath = (directory, id) => path.join(directory,"runs",id,"run.json");
 
+// A killed runner can leave a write-ahead step without a terminal receipt.
+// Never infer success or retry that input, even when reopening the report.
+function interruptedRun(record, message) {
+    const receipts = [...(record?.receipts || record?.result?.steps || record?.steps || [])];
+    const active = record?.activeStep;
+    if (active && !receipts.some(step=>step.path===active.path))
+        receipts.push({...active,status:"unknown",error:{message}});
+    return {...record,receipts,result:{...record?.result,status:"cancelled",error:{message}}};
+}
+
+async function readInterruptedRun(directory, entry, fallback) {
+    let record = fallback;
+    if (/^[\w-]+$/.test(entry.id)) {
+        try {
+            const saved = JSON.parse(await fs.readFile(journalPath(directory,entry.id),"utf8"));
+            if (saved.runId===entry.id && Array.isArray(saved.receipts)) record = saved;
+        } catch { /* A stop during launch may precede the first journal write. */ }
+    }
+    if (record?.result?.status && !["running","cancelled","unknown"].includes(record.result.status)) return record;
+    return interruptedRun(record,entry.failureMessage);
+}
+
 // The summary uses recorded outcomes. Full reports also verify every frozen frame.
 async function readSummaryRecord(directory, entry, loadFullReport) {
     if (/^[\w-]+$/.test(entry.id)) {
@@ -59,4 +81,4 @@ function watchRunJournal(locate, onUpdate) {
     return () => { stopped = true; clearInterval(timer); };
 }
 
-module.exports = {journalPath,readSummaryRecord,withRunReceipts,watchRunJournal};
+module.exports = {journalPath,readSummaryRecord,withRunReceipts,watchRunJournal,interruptedRun,readInterruptedRun};

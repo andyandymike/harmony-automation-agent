@@ -29,15 +29,19 @@ async function runNative(host,job,{probe=supportsManual,capture=captureDevice,ta
     host.changed();
     try {
         const hdcPath=projectHdc(bench);
-        const {foreground,candidates}=await targets(host,device,choose);
+        const fallback=timed && previous?.status==="timedOnly" && previous.device===device && previous.bundle;
+        const {foreground,candidates}=await targets(host,device,choose || Boolean(fallback));
         job.close.signal.throwIfAborted();
+        if(fallback && !candidates.includes(fallback)) throw new Error(w(
+            "The selected app is no longer available. Open it and choose it again.",
+            "所选应用已不可用，请打开后重新选择。"));
         if(!candidates.length)throw new Error(w("Open the target app on the selected phone.","请先在所选手机上打开目标应用。"));
-        if(!choose && !foreground)throw new Error(w(
+        if(!choose && !fallback && !foreground)throw new Error(w(
             "Could not identify the current app. Bring it to the foreground or choose an app in More capture options.",
             "无法确认当前 App。请把目标应用切到前台，或从「更多采集选项」选择应用。"));
         const target=choose ? await vscode.window.showQuickPick(candidates,{
             title:w("Select an app for native HTTP capture","选择要采集原生 HTTP 的应用")+" · "+device,
-        },job.picker?.token) : foreground;
+        },job.picker?.token) : fallback || foreground;
         if(!candidates.includes(target) || job.close.signal.aborted){
             if(!job.disconnected.signal.aborted)host.captureInfo=previous;
             return;
@@ -55,7 +59,7 @@ async function runNative(host,job,{probe=supportsManual,capture=captureDevice,ta
             info.seconds=timedSeconds(value);
             if(info.seconds===undefined)throw new Error(w("Invalid capture duration.","采集时长无效。"));
         }
-        if(bench.state.device!==device || !bench.state.devices.includes(device))
+        if(bench.state.deviceDisconnected || bench.state.device!==device || !bench.state.devices.includes(device))
             throw new Error(w("The selected phone changed. Start a new capture.","所选设备已更改，请重新开始采集。"));
         const result=await capture({device,bundle:target,hdcPath,mode:info.mode,seconds:info.seconds,
             stopSignal:job.stop.signal,closeSignal:job.close.signal,disconnectSignal:job.disconnected.signal,
@@ -77,10 +81,13 @@ async function runNative(host,job,{probe=supportsManual,capture=captureDevice,ta
         info.status="error";info.error=e.message;
     }
 }
-function startNative(host,{choose=false,timed=false}={},services) {
+function startNative(host,{choose=false,timed=false,previousId}={},services) {
     if(host.activeCapture || host.closingNative || host.disposed)return;
-    const {device,devices}=host.bench.state;
+    const {device,devices,deviceDisconnected}=host.bench.state;
+    if(deviceDisconnected)throw new Error(host.word("Reconnect the phone before capturing.","请先重新连接手机，再开始采集。"));
     if(!devices.includes(device) || !device)throw new Error(host.bench.text.selectDevice);
+    if(timed && previousId && (host.captureInfo?.id!==previousId || host.captureInfo.device!==device || host.captureInfo.status!=="timedOnly"))
+        throw new Error(host.word("The capture target changed. Select the app again.","采集目标已更改，请重新选择应用。"));
     const picker=host.vscode.CancellationTokenSource?new host.vscode.CancellationTokenSource():undefined;
     const job=host.nativeJob={id:randomUUID(),device,choose,timed,stop:new AbortController(),close:new AbortController(),disconnected:new AbortController(),picker};
     // Reserve the capture before either discovery or a picker can yield.

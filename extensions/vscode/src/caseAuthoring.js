@@ -240,7 +240,7 @@ class CaseAuthoring {
         const targets = Object.fromEntries(Object.entries(c.targets).map(([key, values])=>[key,
             values.map(({label},index)=>({label,key:String(index)}))]));
         const picker = c.stepTargets;
-        const stepTargets = picker && (!picker.device || picker.device === this.bench.state.device) ? {
+        const stepTargets = picker && (!picker.device || !this.bench.state.deviceDisconnected && picker.device === this.bench.state.device) ? {
             path:picker.path,area:picker.area,command:picker.command,insert:picker.insert,matches:picker.matches,
             live:Boolean(picker.device),picture:picker.picture,
             choices:picker.choices.map(({label,source,detail,selector,bounds},index)=>({label,source,detail,key:String(index),
@@ -260,6 +260,13 @@ class CaseAuthoring {
             definitions:caseDefinitions(plan,c.presentation),targets,stepTargets,organization:c.organization,
             insertionUndo:insertion?.path,insertionNotice:insertion?.notice,
             undoRemove:Boolean(c.removedStep)};
+    }
+
+    requestCancel({id,revision,discard}) {
+        const review = this.bench.state.caseReview;
+        if (!review || id!==review.id || revision!==review.revision || review.pendingSave) return;
+        if (review.dirty && discard!==true) return;
+        this.cancel();
     }
 
     cancel(stay = false) {
@@ -321,10 +328,13 @@ class CaseAuthoring {
         const sources = [];
         let device, picture, page;
         if (live) {
+            if (bench.state.deviceDisconnected) throw new Error(this.words(
+                "Reconnect the phone before reading controls.","请先重新连接手机，再读取控件。"));
             device = bench.state.device;
             if (!device || !bench.state.devices.includes(device)) throw new Error(bench.text.selectDevice);
-            const onDevice = () => current() && bench.state.device === device && bench.state.devices.includes(device);
+            const onDevice = () => current() && !bench.state.deviceDisconnected && bench.state.device === device && bench.state.devices.includes(device);
             const read = async()=>{
+                if (!onDevice()) return;
                 await bench.observe(onDevice,true);
                 if (!onDevice()) return;
                 page = bench.state.page;
@@ -344,7 +354,7 @@ class CaseAuthoring {
             c.recordedNodes ??= Promise.all([c.nodes("start"),c.nodes("goal")]);
             for (const nodes of await c.recordedNodes) if (nodes?.length) sources.push({nodes,source:"recorded"});
         }
-        if (!current() || (device && (bench.state.device !== device || !bench.state.devices.includes(device)))) return;
+        if (!current() || (device && (bench.state.deviceDisconnected || bench.state.device !== device || !bench.state.devices.includes(device)))) return;
         const bundle = canonicalLocator(anchor?.owner[anchor.field])?.bundleName || c.bundle;
         c.stepTargets = {path,area,command,insert,device,picture,pageCue:pageCue(page),...observationsForStep(locator,sources,bundle)};
         this.update();
@@ -380,7 +390,7 @@ class CaseAuthoring {
         const picker = c.stepTargets;
         const state = this.bench.state;
         const selected = picker?.path===path && picker.area===area && picker.command===command && picker.insert===insert &&
-            (!picker.device || (picker.device===state.device && state.devices.includes(picker.device))) &&
+            (!picker.device || (!state.deviceDisconnected && picker.device===state.device && state.devices.includes(picker.device))) &&
             /^\d+$/.test(message.target || "") && picker.choices[Number(message.target)];
         const selector = message.target === "keep" ? current :
             message.target === "manual" ? manualLocator(message.locatorField,message.controlId,scope) : selected?.selector;

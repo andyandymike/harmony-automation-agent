@@ -65,9 +65,9 @@ function launchWorkflow(launch, interpreter, request, {plan,switches}, scope, on
 }
 
 async function runCasePlan(bench, command, request, {scope,signal}={}) {
+    signal?.throwIfAborted();
     const prepared = planWithRuleCheckpoints(request.plan);
     if (!scope || !prepared.switches.size) return bench.agent.call(command,{...request,plan:prepared.plan},{signal});
-    signal?.throwIfAborted();
     const interpreter = await getMcpLaunch(bench);
     signal?.throwIfAborted();
     const {session,run_id:runId,plan,...options} = request;

@@ -68,6 +68,15 @@ test("an exploration receipt opens offline and an unavailable old report retains
     assert.equal(bench.state.error,"Saved report unavailable");
     assert.equal(bench.state.network.originStep,"Open cart");
     assert.equal(bench.state.network.returnTo,"exploration");
+    const ui=await loadWebview("networkView"), messages=[];
+    const model={...bench.state,devices:[]};
+    const render=()=>ui.networkView(model,"en");
+    for(const view of ["exploration","run"]) {
+        model.network.returnTo=view;
+        assert.match(render(),/data-net="backrun"/);
+        ui.networkClick({dataset:{net:"backrun"}},model,m=>messages.push(m),render);
+        assert.deepEqual(messages.pop(),{type:"view",view});
+    }
 });
 
 test("a capture can open from a filtered favorite and return; comparisons can use an archived original",async()=>{

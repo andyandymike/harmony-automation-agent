@@ -6,6 +6,7 @@ const {isDeepStrictEqual} = require("node:util");
 const {runView, withAuthoredTargets} = require("./model");
 const {createBdd} = require("./caseBdd");
 const {restorePresentation} = require("./casePresentation");
+const {interruptedRun} = require("./runProgress");
 
 const deviceRunName = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
 
@@ -16,9 +17,9 @@ async function readJson(file) {
     }
 }
 
-function pytestStatus(code, phases) {
+function pytestStatus(code, phases, cancelled) {
     if (phases.some(p => p.outcome === "failed" && p.phase !== "interrupted")) return "failed";
-    if (code === 2 || phases.some(p => p.phase === "interrupted")) return "cancelled";
+    if (cancelled || code === 2 || phases.some(p => p.phase === "interrupted")) return "cancelled";
     if (code === undefined || code === null) return "unknown";
     if (code !== 0) return "failed";
     if (!phases.some(p => p.phase === "call" && p.outcome === "passed")) {
@@ -27,7 +28,7 @@ function pytestStatus(code, phases) {
     return "passed";
 }
 
-async function finishPytest({directory, invocation, plan, device, time, code, sharedState, sourceFile, launchError, releaseSession}) {
+async function finishPytest({directory, invocation, plan, device, time, code, sharedState, sourceFile, launchError, releaseSession, cancelled}) {
     const pytest = await readJson(path.join(directory, "pytest.json"));
     const phases = Array.isArray(pytest?.phases) ? pytest.phases : [];
     const exitCode = code ?? pytest?.exitCode;
@@ -37,14 +38,14 @@ async function finishPytest({directory, invocation, plan, device, time, code, sh
     for (const dir of dirs) {
         const folder = path.join(directory,dir.name);
         const execution = await readJson(path.join(folder,"execution.json"));
-        if (execution) executions.push(dir.name);
-        if (!releaseSession || execution?.data?.sessionCleanup?.status==="detached") continue;
-        const receiptFile = path.join(folder,"cleanup.json");
-        if ((await readJson(receiptFile))?.success) continue;
         const stateDir = sharedState || path.join(folder,"state");
         const journal = !execution && await readJson(path.join(stateDir,"runs",dir.name,"run.json"));
         // A stopped task may leave a journal without execution.json or a cleanup receipt.
         if (!execution && journal?.runId!==dir.name) continue;
+        executions.push(dir.name);
+        if (!releaseSession || execution?.data?.sessionCleanup?.status==="detached") continue;
+        const receiptFile = path.join(folder,"cleanup.json");
+        if ((await readJson(receiptFile))?.success) continue;
         let receipt;
         try {
             const data = await releaseSession(dir.name,stateDir);
@@ -72,7 +73,7 @@ async function finishPytest({directory, invocation, plan, device, time, code, sh
     }
     const entry = {
         id: deviceRun || invocation, source:"pytest", plan, device, time,
-        status: launchError ? "failed" : pytestStatus(exitCode, phases),
+        status: launchError ? "failed" : pytestStatus(exitCode, phases, cancelled),
         pytest: {directory, invocation, code:exitCode, deviceRun, executionCount:executions.length, workflowSource,
             stateDir: deviceRun && (sharedState || path.join(directory, deviceRun, "state")), launchError}
     };
@@ -95,6 +96,8 @@ async function loadPytestRun(entry, language, presentationData, projectRun) {
             if (journal?.runId === info.deviceRun) record = journal;
         }
         fullEvidence = Array.isArray(record?.receipts);
+        if (entry.status==="cancelled" && fullEvidence && record.activeStep)
+            record = interruptedRun(record,/^zh/i.test(language) ? "已停止，动作结果未知。" : "Stopped. Input outcome unknown.");
         const execution = await readJson(path.join(folder, "execution.json"));
         executionError = execution?.error;
         const finalCleanup = await readJson(path.join(folder, "cleanup.json"));

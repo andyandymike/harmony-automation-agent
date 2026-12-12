@@ -3,8 +3,8 @@
 ## 从手机操作找到请求
 
 1. 打开工作台的「网络调试」。在已选手机上打开调试签名的应用，然后点「开始采集」。插件会识别当前前台 App。指定其他应用时，展开「更多采集选项」。
-2. 等到「采集中」再重现问题。复现结束后在原位置点「结束采集」。需要指定时长时，在「更多采集选项」中选择「定时采集」。
-3. 等待读取结束后点「查看本次请求」。可以从这一批请求返回之前的列表。若结果为零，在所选应用中准备一个会触发 Network Kit 请求的操作，再次采集。
+2. 等到「采集中」再重现问题。复现结束后在原位置点「结束采集」。需要指定时长时，在「更多采集选项」中选择「定时采集」。若所选应用只能定时采集，菜单会显示其包名。应用不可用时请重新选择。
+3. 等待读取结束后点「上次采集」查看本次请求。可以从这一批请求返回之前的列表。若结果为零，在所选应用中准备一个会触发 Network Kit 请求的操作，再次采集。
 
 请求列表的「清空请求历史」会清除已保留的全部请求，可撤销。收藏的请求仍可在「收藏」中打开。用「多选」可批量收藏或移除请求。「全选」选中当前筛选结果，移除后可整批撤销。设备提前结束手动采集时，插件会显示「设备提前结束了采集」并读取设备已保存的结果。华为文档列出的手动采集上限为 3600 秒。 [华为 hiprofiler 文档](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-Guides/hiprofiler/)
 4. 点列表旁的异常数量可筛出失败记录。输入 `status:503` 可查指定状态码，也可组合 `method:GET host:catalog.test`。要查正文，打开「查找内容」，选择「响应正文」，输入文字或正则，用上下箭头逐个查看命中。
@@ -13,8 +13,8 @@
 ## Find a request from a phone action
 
 1. Open **Network**. Open the debug-signed app on the selected phone and choose **Start capture**. The plugin uses the foreground app. To choose another app, open **More capture options**.
-2. Wait for **Capturing**, reproduce the interaction, then choose **End capture** in the same toolbar. To set a duration, choose **Timed capture** in **More capture options**.
-3. After the trace has been read, choose **View this capture** to inspect just its requests. **Back to previous list** restores the earlier view. If the result is empty, prepare an action that triggers a Network Kit request in the selected app and capture again.
+2. Wait for **Capturing**, reproduce the interaction, then choose **End capture** in the same toolbar. To set a duration, choose **Timed capture** in **More capture options**. If manual capture is unavailable, the timed option names the selected app. Choose it again if it is no longer available.
+3. After the trace has been read, choose **Last capture** to inspect just its requests. **Back to previous list** restores the earlier view. If the result is empty, prepare an action that triggers a Network Kit request in the selected app and capture again.
 
 Choose **Clear request history** to remove the retained requests, with Undo available in the list. Saved requests stay in Favorites. Select multiple requests to favorite or remove them together. Select all applies to the filtered list, and one Undo restores the batch. If the phone ends a manual capture, the workbench labels it and reads the saved results. Huawei documents a 3,600-second device limit for manual capture. [Huawei hiprofiler documentation](https://developer.huawei.com/consumer/en/doc/HarmonyOS-Guides/hiprofiler/)
 4. Filter by `status:503` or `method:GET host:catalog.test`. To find an error message, search the response body and step through the highlighted matches. To compare two exchanges, choose **Select multiple**, pick request A and then request B, and choose **Compare requests**. **Rule changes** shows what changed during a single gateway exchange.
@@ -48,7 +48,7 @@ Open **Mock & rewrite** to create or import a rule group. The workspace starts w
 3. 在「保存到规则组」选择目标组和规则名称。可先点「预览历史匹配」查看预计改动，再点「保存规则」。预览使用已采集的记录。保存后会打开目标组。网关按「网关使用中」的规则组处理新请求。
 4. 在「模拟与改写」里的「测试网关」配置路由，填写电脑上的开发服务源地址，例如 `http://127.0.0.1:3000`，然后启动网关。手机测试构建可使用「连接手机」，将其 API 基址设为界面显示的手机地址。上游留空时可使用本地响应与顺序响应。每个工作区单独保存上游地址，分享规则文件后由接收方重新配置。
 
-**编辑并重发**会把你检查过的方法、相对路径、头和正文发到当前测试网关一次。结果里点「与原请求对比」即可查看两次响应的差异。原请求只保存在收藏中时也能对比。原生分析缺少 POST 正文时，需要提供测试正文或明确发送空正文。
+**编辑并重发**会显示当前手动模拟状态、本次命中的规则及请求去向。关闭或暂停手动模拟后，有上游时请求会转发到开发上游。可能修改上游数据时，先核对实际的方法和地址，再点「确认发送一次」。结果下方可查看两次响应的差异，原请求只保存在收藏中时也能对比。原生分析缺少 POST 正文时，需要提供测试正文或明确发送空正文。
 
 ## Build and check a rewrite
 
@@ -56,11 +56,11 @@ Select **Create rule** in a request’s details. The editor starts with the capt
 
 Preview against retained exchanges to inspect the scope and expected changes. Preview sends no traffic and consumes no hits. To use the rule, enter your computer's development service origin (for example `http://127.0.0.1:3000`) under **Test gateway** in **Mock & rewrite**, then start the gateway. Forwarding uses this single loopback upstream. For phone requests, connect the phone and set the test build’s API base URL to the displayed phone address. Without an upstream the gateway can still serve local fixtures and sequential replies. Each workspace has its own upstream, so a teammate importing the rule group configures their own route.
 
-**Edit and resend** opens an editor under the selected request. Send one request through the test gateway and compare the result with the original beneath the editor. A native POST capture may lack the original body. Supply a test body or explicitly choose to send an empty one.
+**Edit and resend** shows the manual mock status, matched rule and destination. When manual mocking is off or paused, requests go to the configured upstream. For requests that may change upstream data, review the method and destination and choose **Confirm and send once**. Compare the result with the original beneath the editor. A native POST capture may lack the original body. Supply a test body or explicitly choose to send an empty one.
 
 ## 在本机试一次
 
-将下方示例保存成 JSON，在「模拟与改写」导入。选择 **用于手动模拟**，再启动测试网关。在匹配 `GET /items` 的顺序响应旁点「发送测试请求」。第一次返回 503，第二次返回 200 和空数组。可以从测试结果打开对应请求，重置命中次数后可从头再试。
+将下方示例保存成 JSON，在「模拟与改写」导入。选择 **用于手动模拟**，再启动测试网关。在匹配 `POST /catalog` 的顺序响应旁点「发送测试请求」。第一次返回 503 和 `{"retry":true}`，第二次返回 200 和 `{"items":[]}`。可以从测试结果打开对应请求，重置命中次数后可从头再试。
 
 点顺序响应行，展开后修改各次响应的状态码、延迟或内容。要一起修改多条，打开「管理规则组」里的「批量编辑顺序响应」。组名旁的「继续编辑草稿」会重新打开未保存的修改。「保存规则组」会更新工作区配置。要交付单独的 JSON 文件，在「管理规则组」里点「导出规则组」。
 
@@ -72,7 +72,7 @@ HDC 将所选设备的回环端口映射到电脑上的网关。测试构建需�
 
 ## Try a local request
 
-Save the example below as JSON and import it in **Mock & rewrite**. Choose **Use for manual mocking**, then start the test gateway. Find the sequence for `GET /items` and send a test request twice. The first response is 503 and the second is 200 with an empty list. Open the exchange from its test result to inspect it. Reset hit counts to repeat the sequence.
+Save the example below as JSON and import it in **Mock & rewrite**. Choose **Use for manual mocking**, then start the test gateway. Find the sequence for `POST /catalog` and send a test request twice. The first response is 503 with `{"retry":true}` and the second is 200 with `{"items":[]}`. Open the exchange from its test result to inspect it. Reset hit counts to repeat the sequence.
 
 Select a sequence to expand its editor and change a response’s status, delay or body. Switch to **Requests** to inspect an exchange, then return to the draft. **Save rule group** updates the workspace copy. Use **Manage rule group** and **Export rule group** to save a separate JSON file.
 
@@ -104,7 +104,7 @@ This sequential fixture matches its method and exact path. Each hit advances one
           "headers": {"x-build": "sample"},
           "json": {"page": 2}
         },
-        "response": {"status": 200, "delayMs": 250, "headers": {"x-scenario": "retry"}}
+        "response": {"status": 200, "json": {"items": []}, "delayMs": 250, "headers": {"x-scenario": "retry"}}
       }
     ]
   }]

@@ -66,14 +66,19 @@ function liveDeviceMarkup() {
         <div id="stage"><canvas id="screen" hidden></canvas>
             <div id="element-picker" hidden><img id="element-photo" hidden alt=""><canvas id="element-overlay" tabindex="-1" aria-describedby="gesture-help"></canvas>
                 <span id="element-picker-message" role="status"></span></div>
-            <div id="empty" role="status">
+            <div id="empty">
                 <svg class="connect-drawing" width="96" height="102" viewBox="0 0 96 102" fill="none" aria-hidden="true">
                     <g stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
                         <rect x="19" y="5" width="39" height="66" rx="6"/><path d="M32 11h12m-10 54h8"/>
                         <path d="M34 77h9v7h-9zm4.5 7v3a6 6 0 0 0 6 6h21a6 6 0 0 0 6-6V67m-3-1v-9h6v9z"/>
                     </g>
                 </svg>
-                <strong id="empty-title"></strong><p id="empty-detail"></p>
+                <div role="status"><strong id="empty-title"></strong><p id="empty-detail"></p></div>
+                <div id="empty-actions">
+                    <button type="button" id="empty-settings" hidden></button>
+                    <button type="button" id="empty-choose" hidden></button>
+                    <button type="button" id="empty-retry" hidden></button>
+                </div>
             </div>
         </div>
         <footer class="live-monitor-foot">

@@ -120,7 +120,8 @@ test("new phone actions use their native commands and old touch drivers cannot r
     const { adapter, calls } = fakeHdc(t, command => ({
         stdout: command === "uinput -?" ? touchHelp : "HA_RC=0\n", stderr: "",
     }));
-    const target = { device: "mock", hdcPath: "stub" };
+    const dispatchOffsets=[];
+    const target = { device: "mock", hdcPath: "stub",onDispatch:()=>dispatchOffsets.push(calls.length) };
     const pinch = { kind: "pinch", fingers: [
         { x: 10, y: 14, toX: 4, toY: 14 }, { x: 20, y: 14, toX: 26, toY: 14 },
     ] };
@@ -139,6 +140,8 @@ test("new phone actions use their native commands and old touch drivers cannot r
     touchHelp = "-T  --touch\n -m <x1> <y1> <x2> <y2>";
     await assert.rejects(adapter.replayGesture(target, pinch), { code: "DEVICE_TOUCH_UNSUPPORTED" });
     assert.equal(calls.at(-1)[3], "uinput -?");
+    // Only native input commands count as dispatches. A capability query never does.
+    assert.deepEqual(dispatchOffsets,[0,2,4,5]);
 });
 
 test("start waits for native readiness and stop drains the final step once across dispose", async t => {

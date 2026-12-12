@@ -180,6 +180,31 @@ test("legacy timed capture is opt-in and a cancelled duration picker preserves t
     const before=host.captureInfo;startNative(host,{},services);await closeNative(host);
     assert.equal(host.captureInfo,before);assert.equal(host.activeCapture,undefined);
 });
+test("timed fallback rechecks the selected app, never silently switching to the foreground",async()=>{
+    const selected="org.example.chosen",titles=[],captured=[];
+    const host=fakeHost({showQuickPick:async choices=>choices[1],showInputBox:async ({title})=>{titles.push(title);return "30";}});
+    const services={targets:async(_h,_d,choose)=>({foreground:bundle,candidates:choose?[bundle,selected]:[bundle]}),
+        probe:async()=>false,capture:async opts=>{captured.push(opts.bundle);return {records:[],count:0,logs:[],start:20,end:100};}};
+    const prepare=async()=>{
+        startNative(host,{choose:true},services);await host.activeCapture;
+        assert.equal(host.captureInfo.status,"timedOnly");
+        assert.equal(host.captureInfo.bundle,selected);
+        return {timed:true,previousId:host.captureInfo.id};
+    };
+    const target=await prepare();
+    const {nativeCaptureStatus}=await loadWebview("nativeCapture");
+    const html=nativeCaptureStatus({capture:host.captureInfo},x=>x,host.bench.state);
+    assert.ok(html.includes("Timed capture · "+selected));
+    assert.ok(html.includes('data-id="'+target.previousId+'"'));
+    startNative(host,target,services);await host.activeCapture;
+    assert.deepEqual(captured,[selected]);
+    assert.deepEqual(titles,["Timed native capture · "+selected]);
+    const again=await prepare();
+    assert.throws(()=>startNative(host,target,services),/target changed/);
+    startNative(host,again,{...services,targets:current});await host.activeCapture;
+    assert.match(host.captureInfo.error,/choose it again/);
+    assert.deepEqual(captured,[selected]);assert.equal(titles.length,1);
+});
 test("start capture requires an identified foreground app and reserves the app picker for the explicit alternative",async()=>{
     const host=fakeHost({showQuickPick:async targets=>targets[1]});
     const candidates=[bundle,"org.example.background"];

@@ -235,7 +235,8 @@ test("free exploration is reviewable with BDD, users can supply boundary checks,
     const {caseReviewView}=await loadMedia("caseAuthoring");
     const render=()=>caseReviewView(b.state,b.language);
     assert.deepEqual([...render().matchAll(/data-bdd-role="(\w+)"/g)].map(match=>match[1]),["Given","When","When"]);
-    assert.match(render(),/保存用例草稿/);
+    assert.match(render(),/保存为工作台用例/);
+    assert.match(render(),/尚无最终断言/);
     assert.match(render(),/预期结果需要确认/);
     await author.save({id}); // cancel the directory dialog
     assert.equal(b.state.caseReview.id,id);
@@ -260,6 +261,66 @@ test("free exploration is reviewable with BDD, users can supply boundary checks,
     assert.equal(metadata.origin.findingId,"review");
     assert.ok(await findCase(b.selected));
     assert.equal(b.state.caseReview,undefined);
+});
+
+test("an empty case accepts a manual action and check through the insertion menu, then reopens offline",async t=>{
+    const {author,b,directory,folders}=await host(t);
+    const {CaseCompositionEditor}=require("../src/caseCompositionEditor");
+    const {InlineCaseInsertion}=await loadMedia("caseInsert");
+    const view=await loadMedia("caseAuthoring");
+    const old=global.document;
+    t.after(()=>{global.document=old;});
+    const field={focus(){},select(){},addEventListener(){},querySelector(){return field;}};
+    const listeners={};
+    const row={...field,addEventListener(key,fn){listeners[key]=fn;},scrollIntoView(){},closest(){},remove(){}};
+    global.document={...field,getElementById:()=>field,createElement:()=>row};
+    const anchor={querySelector(){},after(){},before(){},closest(){}};
+    const composition=b.composition=new CaseCompositionEditor(b,author.vscode);
+    b.caseAuthoring=author;
+    b.state.devices=[];
+    b.perform=action=>action();
+    b.errorMessage=error=>error.message;
+    author.create();
+    const messages=[];
+    const send=message=>messages.push(message);
+    const render=()=>view.caseReviewView(b.state,b.language);
+    const menu=new InlineCaseInsertion({},send,render,editor=>view.openCaseEditor(editor,b.state,send,render));
+    menu.model=b.state;
+    menu.language=b.language;
+    const add=async(kind,path,controlId)=>{
+        const {id,revision}=b.state.caseReview;
+        menu.mount({id,revision,path,side:"after"},{dataset:{}},anchor);
+        assert.deepEqual([...row.innerHTML.matchAll(/data-insert-kind="(\w+)"/g)].slice(0,2).map(match=>match[1]),["action","check"]);
+        listeners.click({target:{closest:()=>({dataset:{insertKind:kind}})}});
+        const request=messages.pop();
+        assert.equal(request.kind,kind);
+        await composition.requestInsertion(request,result=>menu.receive({...request,...result}));
+        assert.match(render(),/id="bdd-manual" open/);
+        const targets=messages.pop();
+        assert.equal(targets.type,"caseTargets");
+        assert.equal(targets.live,undefined);
+        await author.loadTargets(targets);
+        view.caseEditorInput({dataset:{bddField:"controlId"},value:controlId},b.state,send,render);
+        view.caseEditorSubmit({target:{hasAttribute:()=>true},preventDefault(){}},b.state,send);
+        await author.edit(messages.pop());
+        assert.equal(b.state.caseReview.revision,revision+1);
+        render();
+    };
+    await add("action","steps","Open");
+    await add("check","steps[0]","Details");
+    const {id,name}=b.state.caseReview;
+    folders.push([uri(directory)]);
+    await author.save({id,name});
+    const selected=b.selected;
+    author.vscode.workspace.openTextDocument=async()=>({getText:()=>require("node:fs").readFileSync(selected.fsPath,"utf8")});
+    const file={name,source:"workflow",uri:selected.toString()};
+    b.planForRun=()=>file;
+    b.state.activeCase=file;
+    await author.open({});
+    assert.deepEqual(author.candidate.plan.steps,[press("Open")]);
+    assert.deepEqual(author.candidate.plan.goals,[condition("Details")]);
+    assert.equal(b.state.caseReview.issue,"start");
+    assert.equal(b.state.caseReview.dirty,false);
 });
 
 test("a failed replay uses its frozen workflow, and a gesture report keeps only acknowledged actions and recorded delays", async t => {

@@ -135,6 +135,7 @@
 .ns-check { display:inline-flex; align-items:center; gap:6px; }
 #workbench .ns-check input { min-height:0; width:auto; accent-color:var(--accent); }
 .ns-apply { border-top:1px solid var(--line); padding:13px 0 0; }
+.ns-destination {display:grid; gap:4px; min-width:0; flex:1 1 230px; overflow-wrap:anywhere;}
 .ns-message,.ns-preview,.ns-result,.ns-missing { margin:12px 0; padding:9px 12px; border-inline-start:2px solid var(--accent); background:color-mix(in srgb,var(--ink) 3%,var(--surface)); }
 .ns-message.error,.ns-missing { border-color:var(--vscode-editorWarning-foreground,#ca8734); }
 .ns-missing .ns-check { margin-top:7px; }

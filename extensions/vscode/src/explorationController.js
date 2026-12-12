@@ -5,8 +5,8 @@ const { randomUUID } = require("node:crypto");
 const { isDeepStrictEqual } = require("node:util");
 const { ExplorationStore, summary } = require("./explorationStore");
 const { createExploration, runExploration, finishExplorationBranches } = require("./explorationEngine");
-const { draftFlow, regressionPlan, checkpointDetails } = require("./explorationFlow");
-const { prepareCaseFlow,timelinePrefix } = require("./caseExplorationTimeline");
+const { draftFlow, regressionPlan, checkpointDetails, prepareFlow } = require("./explorationFlow");
+const { prepareCaseFlow,timelinePrefix,timelineSteps } = require("./caseExplorationTimeline");
 const { readCaseMetadata } = require("./caseLibrary");
 const { authoredDocument } = require("./caseComposition");
 const { sourceDigest } = require("./caseRepair");
@@ -38,7 +38,18 @@ class ExplorationController {
         this.bench.publish();
     }
 
-    cancel(reason) { this.job?.controller.abort(reason); }
+    cancel(reason) {
+        if (!this.job || this.job.controller.signal.aborted) return;
+        this.state.explorationStopping = true;
+        this.job.controller.abort(reason);
+        this.bench.publish();
+    }
+
+    finishJob() {
+        this.job = undefined;
+        this.state.explorationWorking = this.state.explorationStopping = false;
+        this.state.explorationRetest = undefined;
+    }
 
     async handle(message) {
         const s = this.state, current = s.exploration;
@@ -48,10 +59,17 @@ class ExplorationController {
                 return;
             }
         }
-        const localSource=message.type==="explorationFlow" && ["current","case","file","json"].includes(message.source);
-        if (s.busy || this.job || (s.draft && !localSource)) return;
+        if (s.busy || this.job) return;
+        const offline = ["explorationNew","explorationOpen","explorationReport","explorationTriage","explorationStop"].includes(message.type) ||
+            (message.type==="explorationFlow" && message.source!=="text");
         return this.bench.perform(async () => {
-            if (!s.draft && message.type!=="explorationFromCase") s.mode = "exploration";
+            if (s.draft && !offline && message.type!=="explorationEvidence") {
+                throw new Error(s.recording ? this.bench.text.xFinishRecording : this.bench.text.xReviewRecording);
+            }
+            if (s.caseReview && ["explorationOpenSourceCase","explorationSave","explorationCase"].includes(message.type)) {
+                throw new Error(this.bench.text.xCaseDraftOpen);
+            }
+            if (!s.draft && !s.caseReview && message.type!=="explorationFromCase") s.mode = "exploration";
             switch (message.type) {
                 case "explorationNew":
                 case "explorationFromCase":
@@ -63,6 +81,9 @@ class ExplorationController {
                     if (message.type !== "explorationOpen") s.exploration = s.explorationEvidence = s.explorationSourceIssue = undefined;
                     if (message.type === "explorationNew") s.explorationFlow = this.flowDocument = undefined;
                     await this.history();
+                    if (message.type==="explorationOpen" && !s.exploration && s.explorationFlow?.digest) {
+                        await this.verifySource(s.explorationFlow);
+                    }
                     break;
                 }
                 case "explorationFlow":
@@ -72,7 +93,10 @@ class ExplorationController {
                         const reason = missingFile ? this.words("The case file was not found. Choose another case or load its new file.",
                             "找不到用例文件。请选择其他用例，或从新位置导入文件。") : error instanceof SyntaxError ?
                             this.words("Choose a valid workflow JSON file.","请选择有效的流程 JSON 文件。") : error.message;
-                        if (message.source==="case" || message.source==="current") {
+                        if (message.source==="reload" && s.explorationFlow) {
+                            s.explorationFlow.blockedReason = reason;
+                            s.explorationFlow.outdated = true;
+                        } else if (message.source==="case" || message.source==="current") {
                             this.flowDocument=undefined;
                             const entry=message.source==="current" ? s.plan : s.cases?.find(item=>item.uri===message.uri);
                             s.explorationFlow={id:randomUUID(),source:message.source,sourceUri:entry?.uri ?? message.uri,
@@ -132,8 +156,7 @@ class ExplorationController {
                     break;
             }
             s.explorationCaseRoutes = caseRoutes(s.exploration);
-        },{runtime:!(["explorationNew","explorationOpen","explorationFromCase","explorationReport","explorationCase","explorationOpenSourceCase"].includes(message.type) ||
-            (message.type==="explorationFlow" && message.source!=="text"))});
+        },{runtime:!offline && !["explorationFromCase","explorationCase","explorationOpenSourceCase","explorationSave"].includes(message.type)});
     }
 
     reviewCase(report,message) {
@@ -151,9 +174,35 @@ class ExplorationController {
         this.bench.caseAuthoring.begin(candidate);
     }
 
+    async sourceContents(uri) {
+        const {workspace} = this.vscode;
+        const doc = await workspace.openTextDocument(uri);
+        // An open editor can outlive a rename or deletion. Check the backing file too.
+        if (doc.isDirty) await workspace.fs?.stat?.(uri);
+        else if (workspace.fs?.readFile) return Buffer.from(await workspace.fs.readFile(uri)).toString("utf8");
+        return doc.getText();
+    }
+
+    async verifySource(source) {
+        if (!source.sourceUri || !source.digest) return;
+        let reason;
+        try {
+            const current = await this.sourceContents(this.vscode.Uri.parse(source.sourceUri));
+            if (sourceDigest(current) === source.digest) return;
+            reason = this.words("The source case changed. Reload it and choose a new branch point.",
+                "源用例已更新。请重新加载并选择分叉位置。");
+        } catch {
+            reason = this.words("Cannot read the source case. Check its location or choose another file.",
+                "无法读取源用例。请检查文件位置或重新选择文件。");
+        }
+        source.blockedReason = reason;
+        source.outdated = true;
+        throw new Error(reason);
+    }
+
     async prepare(message) {
         const { bench, vscode, state } = this;
-        let flow, name, sourceUri, sourceCase, sourceDocument, externalScenario = false;
+        let flow, name, sourceUri, sourceCase, sourceDocument, digest, externalScenario = false;
         const original = state.explorationFlow;
         state.explorationSourceIssue = undefined;
         if (message.source === "text") {
@@ -166,7 +215,8 @@ class ExplorationController {
             try {
                 const ask = await bench.modelAsk(controller.signal);
                 let observation;
-                if (state.device) {
+                if (state.device && !state.deviceDisconnected && state.devices.includes(state.device)) {
+                    controller.signal.throwIfAborted();
                     const session = "vscode-flow-" + randomUUID();
                     const agent = bench.agent;
                     const read = async () => {
@@ -185,8 +235,7 @@ class ExplorationController {
                 if (controller.signal.aborted) return;
                 throw error;
             } finally {
-                this.job = undefined;
-                state.explorationWorking = false;
+                this.finishJob();
             }
         } else if (message.source === "json") {
             flow = prepareCaseFlow(message.planJson, bench.language);
@@ -195,6 +244,7 @@ class ExplorationController {
             if (isDeepStrictEqual(flow.plan,original?.plan)) {
                 sourceCase = original.sourceCase;
                 sourceUri = original.sourceUri;
+                digest = original.digest;
                 if (this.flowDocument?.id===original.id) sourceDocument=this.flowDocument.document;
                 flow = prepareCaseFlow(flow.plan,bench.language,sourceDocument,{trustedCase:Boolean(sourceCase)});
             }
@@ -203,6 +253,9 @@ class ExplorationController {
             if (message.source === "file") {
                 [uri] = await vscode.window.showOpenDialog({canSelectMany:false, filters:{JSON:["json"]}}) || [];
                 if (!uri) return;
+            } else if (message.source === "reload" && original?.sourceUri && original.id === message.flowId) {
+                uri = vscode.Uri.parse(original.sourceUri);
+                name = state.cases?.find(item=>item.uri===original.sourceUri)?.name || original.name;
             } else if (message.source === "case") {
                 const entry=state.cases.find(item=>item.uri===message.uri);
                 if (!entry) throw new Error(this.words("That test case is no longer available.","找不到所选用例。"));
@@ -215,8 +268,10 @@ class ExplorationController {
                 name=state.plan.name;
             } else throw new Error(this.words("Choose a flow file first.", "请先选择一个流程文件。"));
             sourceUri = uri.toString();
-            const document = await vscode.workspace.openTextDocument(uri);
-            const contents = document.getText(), digest = sourceDigest(contents);
+            const contents = await this.sourceContents(uri);
+            digest = sourceDigest(contents);
+            // A second click on an unchanged case should not move the user's branch point.
+            if (message.source==="reload" && original.digest===digest && !original.outdated) return;
             if (message.digest && message.digest !== digest) throw new Error(this.words(
                 "The case has changed. Choose the step again.","用例已修改，请重新选择步骤。"));
             const file=readWorkflow(contents);
@@ -230,6 +285,16 @@ class ExplorationController {
             flow = prepareCaseFlow(file.plan, bench.language,authored,{trustedCase:Boolean(sourceCase)});
             externalScenario = Boolean(file.scenario || bench.networks?.bindings?.[sourceUri]);
             name ||= metadata?.name || path.basename(uri.fsPath);
+            if (original?.sourceUri===sourceUri && original.digest && original.digest!==digest) {
+                const before = timelineSteps(original.plan), after = timelineSteps(flow.plan);
+                let changed = 0;
+                while (changed < Math.max(before.length, after.length) && isDeepStrictEqual(before[changed], after[changed])) changed++;
+                const count = changed < Math.max(before.length,after.length) ? changed+1 : undefined;
+                flow.defaultCheckpoints = [];
+                flow.changeNotice = this.words(
+                    "Source updated. "+(count ? "First changed operation or check: "+count+". " : "")+"Choose a branch point again.",
+                    "已加载新版用例。"+(count ? "操作或检查从第 "+count+" 项起有变动。" : "")+"请重新选择分叉位置。");
+            }
         }
         if (message.checkpoint !== undefined) {
             const point=flow.checkpoints.find(point=>point.index===message.checkpoint);
@@ -239,15 +304,15 @@ class ExplorationController {
                 "这个位置暂不支持探索，请从当前用例重新选择位置。"));
             flow.defaultCheckpoints = [message.checkpoint];
         }
-        state.explorationFlow = { ...flow, sourceCase, externalScenario, id:randomUUID(), name, sourceUri,
-            source:message.source === "json" && (sourceUri || original?.source==="text") ? original?.source : message.source,
+        state.explorationFlow = { ...flow, sourceCase, externalScenario, id:randomUUID(), name, sourceUri, digest,
+            source:message.source === "reload" || message.source === "json" && (sourceUri || original?.source==="text") ? original?.source : message.source,
             description:message.source === "json" ? original?.description : message.description?.trim() };
         this.flowDocument=sourceDocument ? {id:state.explorationFlow.id,document:sourceDocument} : undefined;
     }
 
     async start(message) {
         const s = this.state;
-        this.requireDevice(s.device);
+        this.requireDevice(message.device ?? s.device);
         const guided = message.mode === "flow";
         const source = s.explorationFlow;
         let prepared, checkpoints;
@@ -256,6 +321,7 @@ class ExplorationController {
                 throw new Error(this.words("Review the flow before starting.", "请先核对流程再开始。"));
             }
             if (source.blockedReason) throw new Error(source.blockedReason);
+            await this.verifySource(source);
             const document=this.flowDocument?.id===source.id ? this.flowDocument.document : undefined;
             prepared = prepareCaseFlow(message.planJson ?? source.plan,this.bench.language,document,{trustedCase:Boolean(source.sourceCase)});
             if (!isDeepStrictEqual(prepared.plan,source.plan)) throw new Error(this.words(
@@ -278,12 +344,14 @@ class ExplorationController {
             if (this.flowDocument?.id===source.id) report.forkSource=forkSourceSnapshot(this.flowDocument.document,checkpoints[0],report.checkpointLayout);
             report.checkpointDetails = checkpointDetails(prepared,checkpoints);
             if (source.sourceCase) report.sourceCase = source.sourceCase;
+            if (source.digest) report.sourceDigest = source.digest;
         }
         report.evidenceDir = this.bench.stateDir;
         await this.store.withWriter(report.id, () => this.run(report));
     }
 
     requireDevice(device) {
+        if (this.state.deviceDisconnected) throw new Error(this.bench.text.xReconnect);
         if (!device || this.state.device !== device || !this.state.devices.includes(device)) {
             throw new Error(this.words("Connect and select the phone used for this exploration.", "请连接并选中本次探索使用的手机。"));
         }
@@ -347,8 +415,7 @@ class ExplorationController {
             finishExplorationBranches(report);
             await this.save(report);
         } finally {
-            this.job = undefined;
-            s.explorationWorking = false;
+            this.finishJob();
         }
     }
 
@@ -387,17 +454,34 @@ class ExplorationController {
             if (!["completed","stopped","blocked"].includes(report.status) || !canRecheck(finding)) return;
             this.state.exploration = report;
             this.requireDevice(report.device);
+            if (!finding.pendingRetest) {
+                const confirm = this.words("Recheck on device", "独立复测");
+                const flow = prepareFlow(finding.plan, this.bench.language);
+                const detail = [
+                    this.words("Restore the starting screen on ", "请先恢复起始页面，原设备为 ") + report.device,
+                    ...flow.startChecks,
+                    ...flow.checkpoints.slice(1).map((point,index)=>`${index+1}. ${point.label}`),
+                    ...flow.goalChecks,
+                    this.words("Expected", "预期") + " · " + JSON.stringify(finding.expected),
+                    this.words("Previously observed", "上次实际") + " · " + JSON.stringify(finding.actual),
+                ].join("\n");
+                const panel = this.bench.panel;
+                if (await this.vscode.window.showWarningMessage(
+                    this.words("Replay these steps on the original phone?", "在原手机上回放以下步骤？"),
+                    {modal:true,detail},confirm) !== confirm || !panel || this.bench.panel!==panel) return;
+                this.requireDevice(report.device);
+            }
             const controller = new AbortController();
             this.job = {id,controller};
             this.state.explorationWorking = true;
+            this.state.explorationRetest = findingId;
             this.bench.publish();
             try {
                 await recheckFinding({report,findingId,device:report.device,agent:this.deviceAgent(report),
                     prepareRuleGroup:scenario=>this.bench.prepareFlowScenario(undefined,scenario),
                     signal:controller.signal,workbenchSession:this.bench.sessionFor(report.device),onUpdate:() => this.save(report)});
             } finally {
-                this.job = undefined;
-                this.state.explorationWorking = false;
+                this.finishJob();
             }
         });
     }

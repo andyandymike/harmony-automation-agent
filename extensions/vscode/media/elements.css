@@ -35,8 +35,16 @@ body:is(.vscode-high-contrast,.vscode-high-contrast-light) #element-view-modes b
     font-size:12px; white-space:nowrap;
 }
 #workbench .el-inline-action:enabled:hover { text-decoration:underline; }
-#workbench .el-observable { margin-block:10px; }
-#workbench .el-observable h2 { font-size:14px; margin-bottom:5px; }
+#workbench .el-observable { margin-block:10px; padding-inline-start:10px; border-inline-start:2px solid var(--line); }
+#workbench .el-observable h2, #workbench .el-observable h3 { font-size:14px; margin:0; }
+#workbench .el-observable h3 { font-size:12px; color:var(--muted); margin-block:8px 3px; }
+#workbench :is(.el-match-head,.el-draft-notice) { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; justify-content:space-between; }
+#workbench :is(.el-match-head h2,.el-step .button,#el-attributes summary,#el-device-actions summary) { overflow-wrap:anywhere; white-space:normal; }
+#workbench .el-step .button { max-width:100%; }
+#workbench .el-draft-notice, #workbench #el-sampling-pause:not(:empty) {
+    padding:7px 10px; margin-bottom:10px; background:var(--selected); border-inline-start:2px solid var(--accent);
+}
+#workbench #el-sampling-pause:empty { display:none; }
 .el-property-rows > div { display:grid; grid-template-columns:minmax(6ch,.3fr) minmax(0,1fr); gap:8px; padding-block:3px; border-bottom:1px solid var(--line); }
 .el-property-rows dd { display:flex; align-items:baseline; flex-wrap:wrap; justify-content:space-between; gap:2px 8px; min-width:0; }
 .el-property-rows dd > span { display:inline-flex; gap:5px; }

@@ -12,7 +12,8 @@ const messages = {
         description: "生成全部待生成步骤后即可导出 pytest。",
         ruleSteps: "包含规则组启用或关闭步骤的用例使用工作台运行。",
         terminal: "在用例目录设置 HARMONY_DEVICE 后运行", binding: "为当前绑定重新生成用例",
-        result: code => code === 0 ? "最近一次 pytest 运行通过。" : code === undefined ? "pytest 已结束，退出状态未知。请查看任务终端。" : "最近一次 pytest 未通过。请在任务终端查看失败原因和证据路径。",
+        result: {passed:"最近一次 pytest 运行通过。",failed:"最近一次 pytest 运行失败，请查看测试报告。",
+            skipped:"最近一次 pytest 运行已跳过。",cancelled:"最近一次 pytest 运行已取消。",unknown:"pytest 结果未知，请查看任务终端。"},
     },
     en: {
         create: "Generate pytest case", open: "Open test code",
@@ -27,7 +28,8 @@ const messages = {
         description: "Generate the remaining steps before exporting to pytest.",
         ruleSteps: "Run cases with rule group steps in the workbench.",
         terminal: "Set HARMONY_DEVICE and run in the case folder", binding: "Generate case with current binding",
-        result: code => code === 0 ? "Last pytest run passed." : code === undefined ? "Pytest ended without an exit status. See the task terminal." : "Last pytest run did not pass. See the task terminal for the failure and evidence path.",
+        result: {passed:"Last pytest run passed.",failed:"Last pytest run failed. See the test report.",
+            skipped:"Last pytest run was skipped.",cancelled:"Last pytest run was cancelled.",unknown:"Pytest result unknown. See the task terminal."},
     },
 };
 
@@ -60,7 +62,9 @@ export function pytestWorkflow(model, language, button, escape) {
         if (bound) actions += button(t.binding, "createPytest", {off: Boolean(issue)});
     } else actions = button(t.create, "createPytest", {off: Boolean(issue)});
     const terminal = entry && !(issue || bound || missingGroup) ? '<p class="guide-copy">' + t.terminal + ' <code>python -m pytest -v ' + escape(entry.filename) + '</code></p>' : '';
-    const outcome = entry && model.pytestOutcome?.uri === model.plan.uri ? '<p role="status">' + t.result(model.pytestOutcome.code) + '</p>' : '';
+    const recent = model.pytestOutcome;
+    const outcome = entry && recent && model.plan?.uri && recent.uri === model.plan.uri && recent.digest === model.planDigest ?
+        '<p role="status">' + (Object.hasOwn(t.result,recent.status) ? t.result[recent.status] : t.result.unknown) + '</p>' : '';
     return '<section class="plan-preview"><h2>pytest</h2><div class="toolbar">' + actions + '</div>' + outcome +
         (note ? '<p class="guide-copy">' + note + '</p>' : '') + terminal + '</section>';
 }

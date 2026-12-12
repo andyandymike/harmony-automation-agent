@@ -156,7 +156,7 @@ async function runPhoneTask(options) {
                 status = done ? "completed" : "blocked";
                 finalText = (done ? local("AI assessment · ", "AI 观察 · ") : local("Task paused · ", "任务未完成 · ")) + item.text.trim();
                 if (done && replayable && steps.length) {
-                    outcome = { source: "workbench",start: first.nodes.filter(n => n.selector),
+                    outcome = { source: "workbench", location: "ai", stepFormat: "controls", start: first.nodes.filter(n => n.selector),
                         end: pageView(page).nodes.filter(n => n.selector),steps,goal };
                     if (acceptStart) screen = page;
                 }

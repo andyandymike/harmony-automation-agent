@@ -3,13 +3,14 @@
 const { randomUUID } = require("node:crypto");
 const { isDeepStrictEqual } = require("node:util");
 const { createExploration, runExploration, repeatable } = require("./explorationEngine");
+const { isStable } = require("./explorationFlow");
 const { runView } = require("./model");
 
 const localize = (lang, en, zh) => /^zh/i.test(lang) ? zh : en;
 
 function canRecheck(finding) {
     return Boolean(finding?.kind === "failure" && finding.plan?.steps?.length && repeatable(finding.plan) &&
-        finding.selector && finding.property && finding.expected !== undefined && finding.actual !== undefined &&
+        isStable(finding.selector) && finding.property && finding.expected !== undefined && finding.actual !== undefined &&
         finding.regressionPath);
 }
 

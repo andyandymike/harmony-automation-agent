@@ -34,7 +34,7 @@ const { CaseAuthoring, caseDefinitions, canEditCase } = require("./caseAuthoring
 const { CaseCompositionEditor } = require("./caseCompositionEditor");
 const { authoredDocument, hasGestures } = require("./caseComposition");
 const { loadPytestRun } = require("./pytestReport");
-const { journalPath, readSummaryRecord, withRunReceipts, watchRunJournal } = require("./runProgress");
+const { journalPath, readSummaryRecord, withRunReceipts, watchRunJournal, readInterruptedRun } = require("./runProgress");
 const { CaseRepair, sourceDigest } = require("./caseRepair");
 const { reviewCaseFailure } = require("./caseFailure");
 const { diagnoseCase } = require("./caseDiagnosis");
@@ -126,8 +126,8 @@ class Workbench {
             this.runtimeOperation || this.state.recording || this.networks.activeCapture || this.closingRuntime);
         context.subscriptions.push(this.projectRuntime.onDidChange((next, previous) => {
             if (this.deviceLookup?.runtime) this.cancelDeviceLookup();
+            // Changing the runtime invalidates the selection, but never overrides an explicit disconnect.
             this.state.device = undefined;
-            this.state.deviceDisconnected = false;
             this.state.devices = [];
             this.caseAuthoring.invalidateLiveTargets();
             this.state.deviceLookupError = undefined;
@@ -226,7 +226,8 @@ class Workbench {
                 const fromTests=this.state.tool==="recordings" && !this.state.caseReview && !this.state.draft;
                 if (["explorationReport","explorationNew"].includes(message.type) && fromTests)
                     this.state.tool = "exploration";
-                if (this.state.tool !== "exploration" && !(fromTests && message.type==="explorationFromCase")) return;
+                if (this.state.tool !== "exploration" && !(fromTests && message.type==="explorationFromCase") &&
+                    !["explorationStop","explorationPause"].includes(message.type)) return;
                 await this.explorations.handle(message);
             } else if (toolMessages.has(message.type) ||
                     (message.type === "view" && message.view === "inspect")) {
@@ -239,13 +240,15 @@ class Workbench {
                 try { await this.networks.handle(message); }
                 catch (error) { this.networks.showError(error); }
             } else if (message.type.startsWith("network")) {
+                if (this.state.busy && message.revision) return this.networks.rejectBusy(message);
                 await this.perform(() => this.networks.handle(message), {runtime:networkDeviceActions.has(message.type)});
             } else if (message.type.startsWith("flowDebug")) {
                 await this.flowDebugger.handle(message);
             } else if (message.type === "stopRun") {
                 if (this.state.run?.entry.id === message.id && this.state.run.canStop) {
                     this.state.run.canStop = false;
-                    this.nativeReplay?.abort();
+                    this.state.run.stopping = true;
+                    this.actionController?.abort();
                     this.publish();
                 }
             } else if (message.type === "problemExport") {
@@ -268,6 +271,11 @@ class Workbench {
                 const run = this.state.run;
                 const failure = reviewCaseFailure(run);
                 if (failure && this.state.tool === "recordings" && this.state.mode === "run" && run.entry.id === message.id) {
+                    if (message.phase==="live" && this.state.deviceDisconnected) {
+                        this.state.error=this.text.stationReconnectFirst;
+                        this.publish();
+                        return;
+                    }
                     const useLive = message.phase==="live" && failure.kind==="locator" && this.state.devices.includes(this.state.device);
                     await this.runAI("diagnosis", this.text.aiFailureTask, false, undefined, failure, useLive);
                 }
@@ -331,7 +339,7 @@ class Workbench {
             this.composition.cancelInsertionIndex();
             this.explorations.cancel("pause");
             this.flowDebugger.stop();
-            this.nativeReplay?.abort();
+            this.actionController?.abort();
             const nativeCaptureDone = this.networks.finishNative();
             const currentAction = this.pendingAction;
             const previousClose = this.closingLive;
@@ -407,6 +415,7 @@ class Workbench {
     async readRepairObservation(device, signal) {
         await this.closingLive;
         await this.projectRuntime.ready(false,true);
+        this.requireDevice(device);
         const agent = this.agent, session = this.session;
         const read = async () => {
             signal.throwIfAborted();
@@ -426,23 +435,47 @@ class Workbench {
         return this.livePanel ? this.livePanel.withDeviceOperation(read) : read();
     }
 
+    // Keep unsaved control workflows separate from transient answers, scoped to the original phone.
+    phoneTaskFor(device) {
+        const tasks = this.phoneTasks?.get(device);
+        if (!tasks) return;
+        const pending = Array.from(tasks.drafts, ([id, draft]) => ({ id, goal: draft.goal, count: draft.steps.length }))
+            .filter(row => row.id !== tasks.result.id);
+        return { ...tasks.result, pending };
+    }
+
     runAI(kind, goal, readOnly = false, exchangeId, failure, useLive = false) {
         if (this.aiJob || this.state.busy) return;
         const { device, draft, recording, run } = this.state;
-        if (kind === "phone" && (!device || draft || !goal?.trim())) return;
+        if (kind === "phone" && !goal?.trim()) return;
+        if (kind === "phone" && draft) {
+            this.state.error = recording ? this.text.xFinishRecording : this.text.xReviewRecording;
+            this.publish();
+            return;
+        }
+        const phoneReady = () => device && device === this.state.device && this.state.devices.includes(device) && !this.state.deviceDisconnected;
+        if ((kind === "phone" || useLive) && !phoneReady()) {
+            this.state.error = this.state.deviceDisconnected ? this.text.xReconnect : this.text.xConnect;
+            this.publish();
+            return;
+        }
         if ((kind === "diagnosis" && !run?.entry) || (kind === "check" && (recording || draft?.stepFormat !== "controls"))) return;
         const controller = new AbortController();
         const job = this.aiJob = { kind, controller };
         const key = kind === "exchange" ? exchangeId : kind === "diagnosis" ? run.entry.id + "/" + (failure ? "failure" : run.selected) : device;
         const result = this.state.aiResults[kind] = { key, goal, provider: this.aiProvider, status: "running", steps: [] };
         if (kind === "phone") {
-            this.aiDraft = undefined;
+            this.phoneTasks ??= new Map();
+            result.id = randomUUID();
+            this.phoneTasks.set(device, { result, drafts: this.phoneTasks.get(device)?.drafts ?? new Map() });
             if (!readOnly) this.state.page = this.state.liveImage = undefined;
         }
         const { signal } = controller;
         const baseline = failure && this.baseline();
         job.done = this.perform(async () => {
             try {
+                signal.throwIfAborted();
+                if ((kind === "phone" || useLive) && !phoneReady()) throw new Error(this.text.xConnect);
                 let requestModel;
                 const ask = async prompt => {
                     requestModel ??= await this.modelAsk(signal, () => { result.waitingForModel = "retry"; this.publish(); });
@@ -470,8 +503,8 @@ class Workbench {
                     const outcome = await runPhoneTask({ ...options, device, goal, allowActions: !readOnly,
                         readRequests:readOnly ? undefined : options.readRequests, workbenchSession: this.sessionFor(device) });
                     signal.throwIfAborted();
-                    this.aiDraft = outcome?.draft;
-                    result.canSave = Boolean(this.aiDraft);
+                    result.canSave = !readOnly && Boolean(outcome?.draft);
+                    if (result.canSave) this.phoneTasks.get(device).drafts.set(result.id, outcome.draft);
                     if (outcome?.status === "blocked") result.status = "blocked";
                 } else if (kind === "diagnosis") {
                     if (failure) {
@@ -506,7 +539,14 @@ class Workbench {
                 if (signal.aborted) result.status = "cancelled";
                 this.aiJob = undefined;
             }
-        }, {runtime:!failure});
+        }, {runtime:!failure}).finally(() => {
+            // The runtime may fail before perform invokes the action.
+            if (this.aiJob !== job) return;
+            result.status = signal.aborted ? "cancelled" : "error";
+            if (!signal.aborted) result.answer = this.state.error || this.text.taskError;
+            this.aiJob = undefined;
+            this.publish();
+        });
         return job.done;
     }
 
@@ -517,12 +557,15 @@ class Workbench {
         this.publish();
     }
 
-    reviewAITask() {
-        if (!this.aiDraft || this.state.draft || this.state.caseReview || this.state.busy || this.state.aiResults.phone?.key !== this.state.device) return;
-        this.state.draft = this.aiDraft;
-        this.state.draft.originAI = true;
-        this.aiDraft = undefined;
-        this.state.aiResults.phone.canSave = false;
+    reviewAITask(id) {
+        const tasks = this.phoneTasks?.get(this.state.device);
+        if (!tasks || this.state.draft || this.state.caseReview || this.state.busy) return;
+        id ??= tasks.result.id;
+        const draft = tasks.drafts.get(id);
+        if (!draft) return;
+        this.state.draft = { ...draft, originAI: true };
+        tasks.drafts.delete(id);
+        if (id === tasks.result.id) tasks.result.canSave = false;
         delete this.state.aiResults.check;
         this.state.mode = "workflow";
         this.state.tool = "recordings";
@@ -537,10 +580,17 @@ class Workbench {
         const text = this.text;
         const report = this.caseRepair.reportState(this.state.run);
         const baseline = this.baseline(report.run?.entry);
+        const capture = this.networks.activeCapture && this.networks.captureInfo;
+        const active = this.state.run;
         void this.panel.webview.postMessage({
             state: {...this.state,...report,testView:report.repairInProgress ? "run" : this.recordingView, runtimeName: this.projectRuntime.current.name,
                 runtimeError: this.projectRuntime.current.error,
                 failureReview: reviewCaseFailure(report.run),
+                activeRun: active?.entry?.status === "running" ? {
+                    id:active.entry.id, source:active.entry.source, name:active.entry.plan?.name, device:active.entry.device,
+                    canStop:active.canStop, stopping:active.stopping, step:active.steps?.at(-1)?.path,
+                } : undefined,
+                nativeCapture: capture ? {id:capture.id,device:capture.device,bundle:capture.bundle,status:capture.status,mode:capture.mode} : undefined,
                 ...(this.state.tool !== "network" && {network:undefined,networkDraft:undefined}),
                 nativeCaptureActive:Boolean(this.networks.activeCapture)},
             text,
@@ -565,6 +615,7 @@ class Workbench {
 
     async perform(action, { runtime = true } = {}) {
         if (this.state.busy) return this.text.deviceBusy;
+        this.actionController = new AbortController();
         this.state.busy = true;
         this.state.error = "";
         this.publish();
@@ -587,6 +638,7 @@ class Workbench {
         } finally {
             this.runtimeOperation = false;
             this.pendingAction = undefined;
+            this.actionController = undefined;
             this.state.busy = false;
             this.publish();
             void this.initializeTool();
@@ -621,7 +673,7 @@ class Workbench {
             case "caseMoveStep": if (this.state.tool==="recordings") await this.caseAuthoring.moveStep(message); break;
             case "caseStepAction": if (this.state.tool==="recordings") await this.caseAuthoring.changeStep(message); break;
             case "caseTargets": await this.caseAuthoring.loadTargets(message); break;
-            case "caseCancel": this.caseAuthoring.cancel(); break;
+            case "caseCancel": await this.caseAuthoring.requestCancel(message); break;
             case "caseOpen": await this.openCase(message.id); break;
             case "caseRun": await this.runCase(message); break;
             case "repairVerify":
@@ -682,7 +734,7 @@ class Workbench {
         }
         if (this.state.busy) return;
         this.pendingTool = undefined;
-        if (tab === "exploration" && !this.state.draft && !["explore","revision"].includes(this.state.caseComposition?.mode)) {
+        if (tab === "exploration" && !["explore","revision"].includes(this.state.caseComposition?.mode)) {
             await this.explorations.handle({type:"explorationOpen"});
         } else if (tab === "inspect" && this.state.devices.includes(this.state.device) && !this.state.deviceDisconnected) {
             if (!this.elements.canReuseSnapshot()) await this.perform(() => this.refreshInspector());
@@ -708,8 +760,13 @@ class Workbench {
         this.livePanel.focus();
     }
 
+    requireDevice(device = this.state.device) {
+        if (this.state.deviceDisconnected) throw new Error(this.text.stationReconnectFirst);
+        if (!device || device !== this.state.device || !this.state.devices.includes(device)) throw new Error(this.text.selectDevice);
+    }
+
     async sendLiveGesture(device, input, isCurrent, sessions, anchor) {
-        if (this.state.device !== device || !isCurrent()) return this.text.liveChanged;
+        if (this.state.deviceDisconnected || this.state.device !== device || !isCurrent()) return this.text.liveChanged;
         const {draft, recording} = this.state;
         if (draft && (!recording || draft.location === "phone")) return this.text.liveRecording;
         return this.perform(async () => {
@@ -814,15 +871,20 @@ class Workbench {
         const current = () => this.deviceLookup === job && this.panel === job.panel && this.projectRuntime.current === job.runtime;
         if (!current()) return;
         this.state.devices = devices.map(device => device.id);
-        if (!this.state.devices.includes(this.state.device)) this.caseAuthoring.invalidateLiveTargets();
+        const missing = !this.state.devices.includes(this.state.device);
+        if (missing) {
+            // A draft or active capture retains its phone ID, not that phone's old live controls.
+            this.caseAuthoring.invalidateLiveTargets();
+            this.elements.invalidateSnapshot();
+            this.state.page = this.state.liveImage = undefined;
+        }
         await this.networks.devicesChanged(this.state.devices);
         if (!current()) return;
         if (!this.state.draft && !this.networks.activeCapture && !this.state.devices.includes(this.state.device)) {
             this.state.device = devices.length === 1 ? devices[0].id : undefined;
-            this.state.deviceDisconnected = false;
-            this.state.page = this.state.liveImage = undefined;
             this.state.actions = [];
-            if (this.state.tool === "inspect" && !this.state.busy) await this.perform(() => this.refreshInspector(current));
+            if (this.state.tool === "inspect" && !this.state.busy && !this.state.deviceDisconnected)
+                await this.perform(() => this.refreshInspector(current));
         }
     }
 
@@ -832,7 +894,15 @@ class Workbench {
             "手机正在采集网络请求，请在网络调试中结束采集后切换设备。" :
             "Finish the active network capture before switching phones.");
         if (this.state.draft) throw new Error(this.text.activeRecording);
-        await this.detach();
+        if (this.state.caseReview?.pendingSave) throw new Error(this.text.stationEditFirst);
+        if (this.state.caseReview?.stepTargets?.live && this.state.device) {
+            const proceed = this.text.stationSwitch;
+            if (await vscode.window.showWarningMessage(this.text.stationSwitchTarget,{modal:true},proceed) !== proceed) return;
+        }
+        if (!this.state.deviceDisconnected && this.state.device) {
+            await this.networks.disconnectPhone(this.state.device);
+            await this.detach();
+        }
         this.state.device = device;
         this.state.deviceDisconnected = false;
         this.caseAuthoring.invalidateLiveTargets();
@@ -842,7 +912,9 @@ class Workbench {
 
     async disconnectDevice(device, live) {
         if (this.livePanel !== live || this.state.device !== device || this.state.deviceDisconnected || this.state.recording) return;
+        if (this.networks.activeCapture) throw new Error(this.text.stationCaptureLock);
         await live.withDeviceOperation(async () => {
+            await this.networks.disconnectPhone(device);
             await live.detachDeviceSession(device);
             await this.detach();
             this.state.deviceDisconnected = true;
@@ -854,7 +926,7 @@ class Workbench {
 
     async reconnectDevice(device, live) {
         if (this.livePanel !== live || this.state.device !== device || !this.state.deviceDisconnected) return;
-        if (this.state.tool === "inspect") await this.observe();
+        if (this.state.tool === "inspect") this.state.page = await this.readPage(true);
         this.state.deviceDisconnected = false;
         live.error = undefined;
     }
@@ -867,17 +939,13 @@ class Workbench {
     }
 
     async observe(isCurrent, fullControls = this.fullControlTree) {
-        if (!this.state.device) throw new Error(this.text.selectDevice);
+        this.requireDevice();
         this.state.page = undefined;
         this.state.liveImage = undefined;
         if (this.state.tool === "inspect") this.publish();
         const page = await this.readPage(fullControls);
         if (!isCurrent || isCurrent()) {
             this.state.page = page;
-            if (this.state.deviceDisconnected) {
-                this.state.deviceDisconnected = false;
-                if (this.livePanel) this.livePanel.error = undefined;
-            }
         }
     }
 
@@ -900,8 +968,9 @@ class Workbench {
     }
 
     async openApp() {
+        this.requireDevice();
         if (!this.state.page) throw new Error(this.text.invalidObservation);
-        if (this.state.recording) throw new Error(this.text.activeRecording);
+        if (this.state.draft) throw new Error(this.text.activeRecording);
         const app = (await vscode.window.showInputBox({ prompt: this.text.bundleInput, ignoreFocusOut: true }))?.trim();
         if (!app) return;
         this.state.page = undefined;
@@ -939,12 +1008,14 @@ class Workbench {
     }
 
     async takeScreenshot() {
+        this.requireDevice();
         if (!this.state.page) throw new Error(this.text.invalidObservation);
         const result = await this.agent.call("screenshot", { session: this.session });
         this.state.liveImage = { src: this.image(result.path), capturedAt: result.capturedAt };
     }
 
     async act({ command, ref, direction, text, frameId }, locator) {
+        this.requireDevice();
         const page = this.state.page;
         if (frameId && frameId !== page?.frameId) throw new Error(this.text.stalePage);
         if (!page && command !== "back") throw new Error(this.text.invalidObservation);
@@ -958,6 +1029,10 @@ class Workbench {
         if (node) input.target = { ...selector, ref: node.ref };
         if (command === "scroll") input.direction = direction;
         if (command === "fill") input.text = text;
+        if (this.state.draft?.location==="auto") {
+            await this.startPreviewRecording(this.state.draft);
+            if (page!==this.state.page) throw new Error(this.text.stalePage);
+        }
         this.state.page = undefined;
         this.state.liveImage = undefined;
         const started = Date.now();
@@ -980,7 +1055,7 @@ class Workbench {
             return;
         }
         if (this.state.caseReview) throw new Error(this.text.activeRecording);
-        if (!this.state.devices.includes(this.state.device)) throw new Error(this.text.selectDevice);
+        this.requireDevice();
         const automatic = location === undefined && stepFormat === undefined;
         if (!automatic && (!["preview", "phone"].includes(location) || !["controls", "coordinates"].includes(stepFormat))) return;
 
@@ -1120,7 +1195,11 @@ class Workbench {
         const start = draft.start.find(node => node.ref === startRef);
         const goal = draft?.end?.find(node => node.ref === goalRef);
         if ((startRef && !start) || (goalRef && !goal)) throw new Error(this.text.chooseConditions);
-        if (draft.stepFormat === "controls" && (start || goal || draft.steps.some(step => step.command !== "deviceGesture"))) {
+        const controls = draft.originAI || draft.stepFormat === "controls";
+        const gestures = controls ? draft.steps.filter(step=>step.command==="deviceGesture") : draft.steps;
+        if (gestures.length) validateRecording({version:1,steps:gestures},
+            {invalid:this.text.invalidDevicePlan,unsupported:this.text.unsupportedDeviceStep});
+        if (controls && (start || goal || gestures.length!==draft.steps.length)) {
             return recordedPlan(draft.steps, start, goal, property, expected);
         }
         return { format: deviceRecordingFormat, version: 1, steps: draft.steps };
@@ -1316,6 +1395,7 @@ class Workbench {
         if (!entry) throw new Error(this.text.chooseSavedPlan);
         const script = vscode.Uri.file(path.join(entry.folder, entry.filename));
         if (!run) return vscode.window.showTextDocument(script, {preview: false});
+        this.requireDevice();
         const relevant = [script.toString(), this.state.plan.uri];
         for (const doc of vscode.workspace.textDocuments) {
             if (doc.isDirty && relevant.includes(doc.uri.toString()) && !(await doc.save())) {
@@ -1352,6 +1432,7 @@ class Workbench {
         try {
             result = await startPytest(vscode,this,{...entry,requiresRuleGroup:Boolean(execution.scenario)}, {
                 ...options,
+                signal:this.actionController.signal,
                 onRunning:(run,locate,candidate)=>{
                     active = run;
                     Object.assign(run,{sourceDigest:digest,caseId:this.state.activeCase?.id,
@@ -1373,8 +1454,10 @@ class Workbench {
             await ruleScope?.close();
         }
         if (result) {
-            if (!options.repairOf && !options.compositionTrial) this.state.pytestOutcome = {uri: this.state.plan.uri, code: result.code, at: new Date().toISOString()};
             if (result.entry) {
+                if (!options.repairOf && !options.compositionTrial) this.state.pytestOutcome = {
+                    uri:result.entry.plan.uri,digest,status:result.entry.status,code:result.code,at:new Date().toISOString()
+                };
                 Object.assign(result.entry, {sourceDigest:digest,caseId:this.state.activeCase?.id,
                     ...(options.skipRuleGroup && {ruleGroupDisabled:true})});
                 if (composedBdd) result.entry.composedBdd = composedBdd;
@@ -1391,6 +1474,7 @@ class Workbench {
 
     async choosePlan() {
         if (this.state.draft) throw new Error(this.text.activeRecording);
+        if (this.state.caseReview) throw new Error(this.text.stationEditFirst);
         const [uri] = await vscode.window.showOpenDialog({ canSelectMany: false, filters: planFilters }) || [];
         if (!uri) return;
         if (!this.state.cases.some(item=>item.uri===uri.toString()) && await this.caseLibrary.registerExisting(uri))
@@ -1546,7 +1630,7 @@ class Workbench {
 
     showRunning(entry, plan, group, locate, presentationData) {
         this.state.mode = "run";
-        const run = this.state.run = {entry,steps:[],selected:0,bdd:entry.composedBdd || createBdd(plan,this.language,group,restorePresentation(plan,presentationData))};
+        const run = this.state.run = {entry,steps:[],selected:0,canStop:true,bdd:entry.composedBdd || createBdd(plan,this.language,group,restorePresentation(plan,presentationData))};
         this.publish();
         if (!locate) return;
         return watchRunJournal(locate, record=>{
@@ -1560,6 +1644,7 @@ class Workbench {
     }
 
     async executePlan(fromRun, trial, {skipRuleGroup = false} = {}) {
+        this.requireDevice();
         if (this.state.draft) throw new Error(this.text.activeRecording);
         const selected = this.planForRun(fromRun);
         if (!selected) throw new Error(this.text.chooseSavedPlan);
@@ -1567,7 +1652,6 @@ class Workbench {
         const contents = document.getText();
         const file = readWorkflow(trial?.contents || contents);
         requireExecutableWorkflow(file,this.language);
-        if (!this.state.device) throw new Error(this.text.selectDevice);
         const {plan,scenario} = file;
         await this.requireGestureRuntime(plan);
         const metadata = await readCaseMetadata(document.uri);
@@ -1580,7 +1664,8 @@ class Workbench {
         const group = skipRuleGroup ? undefined : scenario || this.networks.bindings[selected.uri];
         const composedBdd = trial?.bdd || (!trial && this.composedReportBdd({...file,scenario:group},metadata));
         if (composedBdd) entry.composedBdd = composedBdd;
-        const scheduled = hasRuleSteps(plan);
+        const {signal} = this.actionController;
+        signal.throwIfAborted();
         const ruleScope = await this.networks.beginCaseRules(group,entry.id,
             {prepare:!skipRuleGroup && hasRuleSteps(plan,"enable"),upstream:trial?.upstream});
         const activeRules = skipRuleGroup ? undefined : ruleScope;
@@ -1604,26 +1689,21 @@ class Workbench {
             }
             const agent = this.agent, session = this.session, device = this.state.device;
             let result, failure;
-            const controller = scheduled && activeRules ? new AbortController() : undefined;
-            if (controller) {
-                this.nativeReplay = controller;
-                this.state.run.canStop = true;
-                this.publish();
-            }
             try {
+                signal.throwIfAborted();
                 const request = {session,run_id:entry.id,plan,output:"full",...observationOptions};
-                const options = {scope:activeRules,signal:controller?.signal};
+                const options = {scope:activeRules,signal};
                 if (plan.preconditions?.length && plan.goals?.length) {
                     result = await runCasePlan(this,"execute",{...request,device},options);
                 } else {
                     // execute requires both boundary checks. A session run journals the same steps and frames.
-                    await agent.call("start",{device,session,max_nodes:1,compact:true});
+                    await agent.call("start",{device,session,max_nodes:1,compact:true},{signal});
+                    signal.throwIfAborted();
                     result = await runCasePlan(this,"run",request,options);
                 }
             } catch (error) {
                 failure = error;
             } finally {
-                this.nativeReplay = undefined;
                 this.state.run.canStop = false;
                 stopProgress?.();
                 entry.cleanup = "detached";
@@ -1637,7 +1717,11 @@ class Workbench {
                     }
                 }
             }
-            if (failure) {
+            if ((failure && signal.aborted) || result?.status==="cancelled") {
+                entry.failureMessage = this.text.stationCancelled;
+                entry.status = "cancelled";
+                result = await readInterruptedRun(this.stateDir,entry,result);
+            } else if (failure) {
                 entry.status = ["INVALID_PLAN","INVALID_ARGUMENT","INVALID_REQUEST"].includes(failure.code) ? "rejected" : "unknown";
                 entry.failureCode = this.state.run.errorCode = failure.code;
                 this.state.run.cleanup = entry.cleanup;
@@ -1665,12 +1749,13 @@ class Workbench {
     async replayDevicePlan(entry,plan,ruleScope) {
         const run = this.state.run;
         run.goalStatus = "not_requested";
-        const controller = this.nativeReplay = new AbortController();
+        const controller = this.actionController;
         const target = { device: this.state.device, hdcPath: projectHdc(this) };
         const session = this.session;
         try {
             validateRecording(plan,{invalid:this.text.invalidDevicePlan,unsupported:this.text.unsupportedDeviceStep});
             try {
+                controller.signal.throwIfAborted();
                 await this.agent.call("claim", { session });
             } catch (error) {
                 if (error.code !== "NO_SESSION") throw error;
@@ -1678,23 +1763,22 @@ class Workbench {
                 await this.agent.call("claim", { session });
             }
         } catch (error) {
-            this.nativeReplay = undefined;
-            run.error = this.errorMessage(error);
-            entry.status = "rejected";
+            run.canStop = false;
+            run.error = controller.signal.aborted ? this.text.stationCancelled : this.errorMessage(error);
+            entry.status = controller.signal.aborted ? "cancelled" : "rejected";
             await this.context.workspaceState.update("gestures." + entry.id, { steps: [], error: run.error, bdd:run.bdd });
             await this.persistRuns();
-            throw error;
+            if (!controller.signal.aborted) throw error;
+            return;
         }
 
         const started = Date.now();
         entry.status = "running";
         entry.gestureTimingVersion = 1;
         try {
-            run.canStop = true;
             await this.replayGestures(plan.steps,run,target,controller.signal,started,ruleScope);
             entry.status = run.steps.at(-1).status;
         } finally {
-            this.nativeReplay = undefined;
             run.canStop = false;
             try {
                 await this.agent.call("detach", { session });
@@ -1726,14 +1810,18 @@ class Workbench {
             try {
                 if (step.delayMs) await delay(step.delayMs, undefined, { signal });
                 signal.throwIfAborted();
-                dispatchedAt = Date.now();
-                if (rule) ruleScope?.apply(validateRuleStep(step));
-                else await replayGesture(target,step.input);
+                const onDispatch = ()=>{ dispatchedAt = Date.now(); };
+                if (rule) {
+                    onDispatch();
+                    ruleScope?.apply(validateRuleStep(step));
+                } else {
+                    await replayGesture({...target,isCurrent:()=>!signal.aborted,onDispatch},step.input);
+                }
                 receipt.status = "completed";
                 receipt.dispatched = "acknowledged";
             } catch (error) {
                 receipt.status = signal.aborted && dispatchedAt===undefined ? "cancelled" : "unknown";
-                run.error = receipt.error = this.errorMessage(error);
+                run.error = receipt.error = signal.aborted ? this.text.stationCancelled : this.errorMessage(error);
             }
             const finished = Date.now();
             receipt.at = new Date(finished).toISOString();
@@ -1776,7 +1864,7 @@ class Workbench {
         }
         let record;
         try {
-            record = await readSummaryRecord(this.stateDir,entry,async ()=>{
+            record = entry.status==="cancelled" ? await readInterruptedRun(this.stateDir,entry) : await readSummaryRecord(this.stateDir,entry,async ()=>{
                 await this.projectRuntime.ready(false,true);
                 return this.reportAgent(entry).call("report",{run_id:entry.id,full:true});
             });
@@ -1897,7 +1985,7 @@ function activate(context) {
 async function deactivate() {
     activeWorkbench?.explorations.cancel("pause");
     activeWorkbench?.flowDebugger.stop();
-    activeWorkbench?.nativeReplay?.abort();
+    activeWorkbench?.actionController?.abort();
     const ai = activeWorkbench?.aiJob;
     activeWorkbench?.cancelAI();
     activeWorkbench?.panel?.dispose();

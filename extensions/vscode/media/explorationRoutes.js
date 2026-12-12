@@ -74,14 +74,17 @@ function displayValue(value) {
 function branchRow(branch, model, t, label, marker = "") {
     const report = model.exploration;
     const finding = branchFinding(branch, report);
-    const routes = model.explorationCaseRoutes;
+    const routes = model.draft || model.caseReview ? undefined : model.explorationCaseRoutes;
     const button = (type, title, id, options = {}) => actionButton(title,
         {...options, attrs:{"data-x":type, "data-id":id}});
     const actions = [];
     if (finding?.canRecheck) {
-        const connected = model.device === report.device && model.devices?.includes(report.device);
-        actions.push(button("recheck", t.xRecheck, finding.id, {primary:true, disabled:model.busy || !connected || live(report.status)}));
+        const connected = !model.deviceDisconnected && model.device === report.device && model.devices?.includes(report.device);
+        actions.push(button("recheck", finding.pendingRetest ? t.xRecoverRecheck : t.xRecheck, finding.id,
+            {primary:true, disabled:model.busy || model.draft || !connected || live(report.status)}));
     }
+    if (finding?.plan && report.routeMode==="fork") actions.push(button("save", t.xSave, finding.id,
+        {disabled:model.busy || model.draft || model.caseReview}));
     if (finding && routes?.findingIds?.includes(finding.id) && (branch.id !== "baseline" || !report.sourceCase)) {
         actions.push(button("caseFinding", t.xRouteSave, finding.id, {disabled:model.busy}));
     } else if (branch.id !== "baseline" && routes?.branchIds?.includes(branch.id)) {
@@ -111,6 +114,8 @@ function branchRow(branch, model, t, label, marker = "") {
         ${checkTarget ? `<p>${h(checkTarget)}</p>` : ""}
         ${comparison ? `<dl class="x-route-values">${comparison}</dl>` : ""}
         ${reason ? `<p class="x-route-note">${h(reason)}</p>` : ""}
+        ${finding?.recheckUnavailable ? `<p class="x-route-note">${h(t["xNoRecheck_"+finding.recheckUnavailable] || t.xNoRecheck_path)}</p>` : ""}
+        ${finding?.pendingRetest && !model.explorationRetest ? `<p class="x-route-note">${h(t.xPendingRecheck)}</p>` : ""}
         ${recheckStatus ? `<p class="x-route-note">${h(t.xLatestCheck)} · ${h(recheckStatus)}</p>` : ""}
         ${actions.length ? `<div class="toolbar">${actions.join("")}</div>` : ""}</li>`;
 }

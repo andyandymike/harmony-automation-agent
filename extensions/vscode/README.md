@@ -6,7 +6,7 @@ Operate a connected HarmonyOS phone, inspect the controls on its current screen,
 
 ## Install
 
-Use desktop VS Code 1.101 or later in a trusted workspace. For a connected phone, run VS Code, Python 3.10+ and the official HDC tools on the same computer. This extension is version `0.20.33`. Workflows combining gestures and control steps require runtime `0.1.0a11` or later. Interactive workflow debugging requires at least `0.1.0a10`.
+Use desktop VS Code 1.101 or later in a trusted workspace. For a connected phone, run VS Code, Python 3.10+ and the official HDC tools on the same computer. This extension is version `0.20.34`. Workflows combining gestures and control steps require runtime `0.1.0a11` or later. Interactive workflow debugging requires at least `0.1.0a10`.
 
 To build from source, clone the [project repository](https://github.com/andyandymike/harmony-automation-agent), install Node.js 22+, and run the following from its root on Windows.
 
@@ -15,7 +15,7 @@ python -m venv .venv
 .venv/Scripts/python.exe -m pip install .
 Set-Location extensions/vscode
 npm run package
-code --install-extension ./harmony-agent-workbench-0.20.33.vsix
+code --install-extension ./harmony-agent-workbench-0.20.34.vsix
 ```
 
 On macOS and Linux, use `.venv/bin/python` and `cd extensions/vscode`. If you already have the wheel and VSIX, use `python -m pip install --no-index --no-deps ./harmony_automation_agent-0.1.0a11-py3-none-any.whl` in your chosen environment and install the VSIX with **Extensions → Install from VSIX…**. Node.js is only needed to develop or build the extension.
@@ -59,6 +59,8 @@ Checked workflows show the result of the check. Coordinate recordings show the p
 
 In **Elements**, use **Pick element** above the left screen to select a control in the snapshot. Its parents, properties and editable locator appear on the right. Refresh the snapshot to test the locator on a new frame. Pin a property to track changes, or add an action or assertion to a workflow draft. Switch to **Live phone** to send touches from the preview.
 
+Immediate actions use the selected control. Steps and checks use the unique locator match. If the two differ, check the names and switch to the match before operating it. Editing the locator or replacement text pauses automatic sampling. In a narrow window, picking a control collapses the preview. Use **Show screen** to pick another control.
+
 In Elements, **Open app** and **Screenshot** are in the top-right **Settings** menu. Use **Disconnect** above the phone screen to release the workbench session and clear the live preview and the current control tree. **Reconnect** resumes the phone screen or refreshes the Elements snapshot in the current mode.
 
 Open a control-based workflow and expand **Run settings & debugging → Breakpoints & step debugging**. While paused you can probe a locator, step into the next operation, continue, or stop. The runner retains variables, branches and loop state. Choose **Export run evidence** from a step's evidence tools or **Export exploration evidence** from an exploration report to save offline HTML. The **Harmony Agent: Open Exported Evidence** command opens it in VS Code.
@@ -92,7 +94,9 @@ Open **Tests** to find cases saved from a recording or AI exploration. **Open fi
 
 Select **Save as test case** while reviewing a recording, or select a reproducible route or finding in an exploration report. Review the actions and expected result before saving. Share the entire new case directory to keep the steps and their origin together. A recording with no final assertion can be saved for replay. Coordinate gestures replay using the recorded device layout.
 
-Select **New case** to start with an empty step list. Choose **Insert step → Insert a check** at the desired position. The same form works at the beginning, middle and end of the case. **Organize with AI** uses the case goal, existing checks, and any recorded page context to suggest names, groups, and BDD roles. Review the suggestions before saving.
+Select **New case** to start with an empty step list. Under **Insert step**, choose **Insert an action** or **Insert a check**. You can add either at the beginning, middle or end without configuring AI. **Cancel step edit** applies only to the open form. **Exit editor** checks for unsaved changes to the whole case. You can choose a phone while editing. Switching phones clears live control suggestions and keeps the draft.
+
+**Organize with AI** uses the case goal, existing checks and recorded page context to suggest names, groups and BDD roles. Review the suggestions before saving. A case with pending descriptions is saved as a draft. A case with executable actions can run in the workbench. The pytest settings show any missing starting or final checks.
 
 In lists with batch actions, click **Select multiple** or hold the left mouse button on a row. Checking an item displays its details. Unchecking the item on display returns to the last one still checked. Ctrl-click (Cmd-click on macOS) toggles an item and Shift-click selects a range. **Select all** covers the current list or filter results. **Clear selection** keeps selection mode open. Switching tabs, changing filters or starting another task exits selection mode.
 
@@ -158,7 +162,9 @@ Use `$env:HARMONY_RULE_GROUP_FIXTURE = "harmony_route"` in the terminal, or ente
 
 In **Tests**, open a local workflow or select a case to view its saved evidence. **Case history** opens earlier reports, and **All runs** lists runs across different cases. Reconnect the intended phone to replay.
 
-Hiding the workbench suspends its screen preview. Returning to the workbench resumes capture if the preview was running. Closing the workbench ends an active recording, cancels the active AI request and stops an active coordinate replay. Reopen the workbench in the same VS Code window to review the recording draft. Use **Save recording** to keep it on disk before reloading or quitting VS Code.
+The task bar shows ongoing work across tabs. You can stop a run there, including pytest started from this workbench. Stopping cannot undo an input already sent. Check the phone before repeating any step marked unknown. After disconnecting, reconnect before running a case, operating the phone or starting a device capture. Saved reports, editing and HAR import remain available offline.
+
+Hiding the workbench suspends its screen preview. Closing the workbench ends an active recording and requests cancellation of replay and AI work. Reopen the workbench in the same VS Code window to review a recording or earlier assistant tasks for the selected phone. Save workflows to disk before reloading or quitting VS Code.
 
 ## Using the AI assistant
 

@@ -4,7 +4,7 @@
 
 ## 在工作台运行
 
-使用 Harmony Agent Workbench 0.20.33 和运行时 0.1.0a11 或更新版本。在仓库根目录启动本机服务，并保持终端运行。
+使用 Harmony Agent Workbench 0.20.34 和运行时 0.1.0a11 或更新版本。在仓库根目录启动本机服务，并保持终端运行。
 
 ```powershell
 node .\examples\workbench-order-retry\serve.cjs

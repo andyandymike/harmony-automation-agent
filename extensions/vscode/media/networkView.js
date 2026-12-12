@@ -270,7 +270,8 @@ export function networkClick(el,model,send,render) {
             else openStudio("rule",group,undefined,rule);
         }
     }
-    else if(id==="backrun")send(model.network.returnTo==="exploration"?{type:"explorationOpen"}:{type:"view",view:"run"});
+    else if(id==="backrun" && !model.busy && ["exploration","run"].includes(live.returnTo))
+        send({type:"view",view:live.returnTo});
     else {
         const type={native:"networkNative",nativeChoose:"networkNativeChoose",nativeTimed:"networkNativeTimed",
             arkweb:"networkArkWeb",har:"networkImportHar",all:"networkAll",

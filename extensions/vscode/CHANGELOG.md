@@ -1,5 +1,14 @@
 # Harmony Agent for VS Code changelog
 
+## 0.20.34
+
+- Check the active phone and stop a replay, a pytest task, debugging, exploration or a manual network capture from any tab. A disconnected session stays offline until you reconnect or select another phone.
+- Keep completed steps and flag unconfirmed input in interrupted runs. The pytest settings, library and report show the same phase-based outcome.
+- Insert actions and checks by hand. Confirm before discarding step or case edits, and select a phone without losing a draft. Mixed gestures have readable breakpoint labels.
+- Distinguish the selected control from the locator match. Editing text pauses automatic sampling. Narrow workbenches can collapse the preview to show control details.
+- Save assistant actions as control workflows. Review earlier tasks for the selected phone, refresh changed source files before exploration and recheck eligible starting assertions.
+- See actual resend routing, retain independent rule edits, keep the selected capture app when switching to a timed capture, and return to the original report step.
+
 ## 0.20.33
 
 - Start a recording from one button. The first phone touch or preview action selects the input source. Save stable control matches as locators and other supported gestures by screen position.

@@ -3,7 +3,7 @@ import {ListSelection} from "./ui/listSelection.js";
 import { html } from "./networkInspector.js";
 import { actionButton } from "./ui/controls.js";
 import {shelfView,scenarioName,scenarioTools,shelfClick,shelfInput,resetShelf} from "./networkScenarioShelf.js";
-import {openStudio,gatewayView,manualMockStatus,ruleActionLabel,ruleEffectRows,studioRuleControls} from "./networkStudio.js";
+import {openStudio,gatewayView,manualMockStatus,ruleActionLabel,ruleEffectRows,studioRuleControls,hasRuleDraft,groupHasRuleDraft} from "./networkStudio.js";
 import {orderGrip} from "./ui/listOrder.js";
 
 const ruleSelection = new ListSelection("network-rules");
@@ -61,7 +61,7 @@ export function receiveScenarioDraft(model) {
     return true;
 }
 function receiveReceipt(n,w) {
-    const receipt=n.scenarioReceipt;
+    const receipt=n.busyReceipt?.revision===pending?.revision ? n.busyReceipt : n.scenarioReceipt;
     if(!pending || !receipt || receipt.revision!==pending.revision || receipt.type!==pending.type) return;
     const owner=pending.scenarioId;
     pending=undefined;
@@ -140,7 +140,7 @@ function sceneRule(rule,index,model,w,blocked,editorPanel) {
         ${ruleSelection.active ? ruleSelection.checkbox(rule.id,w("Select ","选择 ")+rule.id) : `<span class="sc-priority" data-order-head aria-hidden="true">${!blocked && n.scenario.rules.length>1?orderGrip(w):""} ${index+1}</span>`}<div class="sc-rule-main">
         <button type="button" class="sc-rule-select" data-net="${rule.steps?"editSequence":"sceneRule"}" data-id="${html(rule.id)}" data-order-hit data-selection-hit
             ${ruleSelection.active ? "" : `aria-expanded="${Boolean(editorPanel)}" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"`} ${blocked?"disabled":""}>
-        <span class="sc-rule-line"><strong>${html(rule.id)}</strong><span class="sc-caption">${ruleActionLabel(rule,w)}</span></span>
+        <span class="sc-rule-line"><strong>${html(rule.id)}</strong><span class="sc-caption">${ruleActionLabel(rule,w)}${hasRuleDraft(rule.id)?w(" · Unsaved"," · 未保存"):""}</span></span>
         <span class="sc-match"><code>${html(rule.method)} ${html(match.value)}</code><span class="sc-caption">${pattern} · ${matchField}</span></span>
         <span class="sc-caption">${enabled?w("Enabled","已启用"):w("Disabled","已停用")} · ${hits} ${w("gateway hits","次网关命中")}</span></button>
         ${effects.length ? `<dl class="sc-rule-effects" data-selection-detail>${effects.map(({label,value})=>
@@ -167,7 +167,7 @@ export function scenarioView(model,w,{studio="",editingRule}={}){
     editor=drafts.get(n.activeScenarioId);
     const blocked=Boolean(model.busy||pending);
 
-    const shelf=shelfView(n,w,blocked,drafts);
+    const shelf=shelfView(n,w,blocked,{has:id=>drafts.has(id)||groupHasRuleDraft(id)});
     if (!n.activeScenarioId) {
         ruleSelection.reset();
         return `<div class="sc-workspace">${shelf}<article class="sc-overview">

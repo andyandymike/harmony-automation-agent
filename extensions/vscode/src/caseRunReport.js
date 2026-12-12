@@ -7,7 +7,7 @@ const { restorePresentation } = require("./casePresentation");
 const { rulePlanForRun } = require("./caseRuleSteps");
 const { runView, withAuthoredTargets } = require("./model");
 const { loadPytestRun } = require("./pytestReport");
-const { withRunReceipts } = require("./runProgress");
+const { withRunReceipts, readInterruptedRun } = require("./runProgress");
 const { getScreenshot } = require("./problemExport");
 const { timeRange } = require("./networkController");
 const { gatewayIssue } = require("./aiEvidence");
@@ -49,7 +49,8 @@ async function readDetailedRun(bench, vscode, entry) {
     const plan = await archivedRunPlan(bench.stateDir,entry.id);
     let record;
     try {
-        record = await bench.reportAgent(entry).call("report",{run_id:entry.id,full:true});
+        record = entry.status==="cancelled" ? await readInterruptedRun(bench.stateDir,entry) :
+            await bench.reportAgent(entry).call("report",{run_id:entry.id,full:true});
     } catch (error) {
         const current = bench.state.run;
         if (current?.entry.id===entry.id && Array.isArray(current.steps)) return {...current,plan};

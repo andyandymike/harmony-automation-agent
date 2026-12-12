@@ -10,8 +10,14 @@ const {startNative,stopNative,finishNative,closeNative,nativeDevicesChanged}=req
 const {discoverArkWeb,attachArkWeb} = require("./arkwebNetwork");
 const {readWorkflow,workflowForSave} = require("./workflowFile");
 const {ScenarioLibrary} = require("./networkScenarioLibrary");
+const {replayRoute} = require("../media/networkRoute");
 
 const emptyRules = {version:1,rules:[]};
+
+function requireConnection(host) {
+    if(host.bench.state.deviceDisconnected) throw new Error(host.word(
+        "Reconnect the phone to continue.","请先重新连接手机，再继续操作。"));
+}
 
 function during(records,logs,range) {
     if (!range) return {records:[],logs:[]};
@@ -109,7 +115,10 @@ class NetworkController {
         }
         const scope=this.bench.state.plan?.uri, binding=scope&&this.bindings[scope];
         const capturing=Boolean(this.activeCapture);
-        const captureStateChanged=capturing!==Boolean(this.bench.state.network?.capturing);
+        const {id,status,bundle,mode}=this.captureInfo || {};
+        const captureKey=capturing ? JSON.stringify([id,status,bundle,mode]) : undefined;
+        const captureStateChanged=captureKey!==this.captureKey;
+        this.captureKey=captureKey;
         const mapping=snapshot.running?this.mapping:undefined;
         const viewed=this.viewedScenarioId, detached=viewed && viewed!==this.activeScenarioId && this.library.get(viewed);
         this.bench.state.network={...snapshot,mapping:mapping?.url,mappedDevice:mapping?.device,pendingMappingCleanup:[...this.retiredMappings.keys()],capture:this.captureInfo,
@@ -120,7 +129,7 @@ class NetworkController {
             returnTo:this.returnTo,originStep:this.originStep,lastImport:this.lastImport,webStatus:this.webStatus,
             filterVersion:this.filterVersion,evidenceRecord:this.evidenceRecord,
             removedRule:this.removedRules.get(this.activeScenarioId)?.id,
-            operation:this.operation,scenarioVersion:this.scenarioVersion,scenarioReceipt:this.scenarioReceipt,
+            operation:this.operation,busyReceipt:this.busyReceipt,scenarioVersion:this.scenarioVersion,scenarioReceipt:this.scenarioReceipt,
             activeScenarioId:this.activeScenarioId,scenarioLibrary:this.library?.listing() || [],
             viewedGroup:detached ? {id:viewed,scenario:detached,version:this.groupVersion(viewed),
                 removedRule:this.removedRules.get(viewed)?.id,boundMatches:!!binding&&JSON.stringify(binding)===JSON.stringify(detached)} : undefined};
@@ -129,6 +138,14 @@ class NetworkController {
         this.timer=setTimeout(()=>this.persist().catch(e=>this.showError(e)),200);
     }
     showError(e) { this.bench.state.error=this.bench.errorMessage(e);this.bench.publish(); }
+    rejectBusy({type,revision}) {
+        // A busy rejection must not overwrite the receipt of the in-flight operation.
+        this.busyReceipt={type,revision,error:this.activeReplay ?
+            this.word("A resend is in progress. Wait for it to finish and try again.","请求正在重发，请等重发结束后重试。") :
+            this.word("The workbench is busy. Try again when the current operation ends.","工作台正在处理其他操作，完成后请重试。")};
+        if (this.bench.state.network) this.bench.state.network.busyReceipt=this.busyReceipt;
+        this.bench.publish();
+    }
     persist() {
         clearTimeout(this.timer);
         const {records,favorites,scenario,omittedRecords,upstream,rulesEnabled}=this.net.snapshot();
@@ -153,10 +170,18 @@ class NetworkController {
     }
     async cleanMappings(devices,requiredDevice) {
         for(const [device,owned] of this.retiredMappings){
+            if(this.bench.state.deviceDisconnected && this.bench.state.device===device)continue;
             if(!devices.includes(device))continue;
             try {await owned.close();this.retiredMappings.delete(device);}
             catch(error){if(device===requiredDevice)throw error;}
         }
+    }
+    async disconnectPhone(device) {
+        if (this.nativeJob?.device===device) await this.finishNative();
+        if (this.web) await this.arkweb();
+        if (this.mapping?.device===device) this.retireMapping();
+        try { await this.cleanMappings([device],device); }
+        finally { this.changed(); }
     }
     async close() {
         const captureDone=closeNative(this);
@@ -177,6 +202,7 @@ class NetworkController {
         const scope=plan?.uri;
         const bound=scenario || (scope && this.bindings[scope]);
         if(!bound) return;
+        requireConnection(this);
         await this.init();
         // Keep the current group and its sequence counters until preparation completes.
         const validated=validateScenario(bound);
@@ -208,6 +234,7 @@ class NetworkController {
     async beginCaseRules(scenario,id,{prepare=false,upstream}={}) {
         prepare ||= upstream!==undefined;
         if (!scenario && !prepare && !this.net.baseUrl) return;
+        if (scenario || prepare) requireConnection(this);
         await this.init();
         const group = scenario && validateScenario(scenario);
         const scope = this.net.useCaseRules(group,{runId:id,upstream});
@@ -270,6 +297,7 @@ class NetworkController {
     }
 
     async mapDevice() {
+        requireConnection(this);
         const snap=this.net.snapshot(), {device,devices}=this.bench.state;
         if(!snap.running || !devices.includes(device)) throw new Error(this.word("Start the test gateway and select a phone first.","请先启动测试网关并选择手机。"));
         if(this.mapping?.device===device) return;
@@ -326,14 +354,17 @@ class NetworkController {
     }
     async arkweb() {
         if(this.web) {await this.web.stop();this.web=undefined;this.changed();return;}
+        requireConnection(this);
         const vscode=this.vscode;
         const value=await vscode.window.showInputBox({prompt:this.word("Local forwarded port of your debug ArkWeb application","输入已转发到本机的 ArkWeb 调试端口"),placeHolder:"9222"});
         if(!value) return;
+        requireConnection(this);
         const port=Number(value), targets=await discoverArkWeb(port);
         if(!targets.length) throw new Error(this.word("No debuggable page on this port.","该端口没有可调试的网页。"));
         const item=await vscode.window.showQuickPick(targets.map(target=>({label:target.title || target.origin,description:target.origin,target})),
             {title:this.word("Select the page to observe","选择要观察的网页")});
         if(!item) return;
+        requireConnection(this);
         const batch={id:randomUUID(),label:item.target.title || item.target.origin};
         const web=await attachArkWeb({port,targetId:item.target.id,expectedOrigin:item.target.origin,
             onEntries:entries=>this.net.importHar({log:{entries}},{source:"arkweb",batch}),
@@ -408,6 +439,13 @@ class NetworkController {
         if(this.activeReplay || (message.revision && this.replayRevision === message.revision)) return;
         this.replayRevision = message.revision;
         this.activeReplay = this.studioAction(message, async () => {
+            const {method,path}=message.request;
+            const route=replayRoute({...this.net.snapshot(),activeScenarioId:this.activeScenarioId,scenarioVersion:this.scenarioVersion},
+                method.toUpperCase(),path);
+            if (!route.key || message.routeKey!==undefined && message.routeKey!==route.key ||
+                route.confirm && (message.routeKey!==route.key || !message.confirmed))
+                throw new Error(this.word("Check the current gateway destination before resending.",
+                    "请先核对当前网关的实际去向，再重发请求。"));
             const record = await this.net.replay(message.request);
             return {recordId:record.id};
         });
@@ -534,7 +572,7 @@ class NetworkController {
                     await vscode.env.clipboard.writeText(m.text);
                 return;
             case "networkUpstream":
-                return this.studioAction(m, () => { this.net.setUpstream(m.origin); });
+                return this.studioAction(m, () => this.saveCaseUpstream(m.origin,this.net.upstream));
             case "networkPreviewRule":
                 return this.studioAction(m, () => {
                     const net=this.editSession(m.scenarioId ?? this.activeScenarioId);
@@ -585,7 +623,7 @@ class NetworkController {
             case "networkAll": this.range=this.stepLabel=undefined;break;
             case "networkNative": this.openNative();break;
             case "networkNativeChoose": this.openNative({choose:true});break;
-            case "networkNativeTimed": this.openNative({timed:true});break;
+            case "networkNativeTimed": this.openNative({timed:true,previousId:m.id});break;
             case "networkNativeStop": stopNative(this,m.id);break;
             case "networkArkWeb": await this.arkweb();break;
             case "networkImportHar": {

@@ -37,6 +37,8 @@ export class InlineCaseInsertion {
     }
 
     click(button, model, language) {
+        if (this.session?.mode==="description" && !this.session.row.contains(button) &&
+            button.closest(".case-detail-sheet") && this.refocusDescription()) return true;
         if (button.dataset.caseInsert==="undo") {
             const review=model.caseReview;
             if (!review || model.busy) return true;
@@ -84,8 +86,9 @@ export class InlineCaseInsertion {
             ` disabled data-unavailable title="${h(reason)}"` : ""}>${h(text)}</button>`;
         const name=trigger.dataset.path ? [position,label].filter(Boolean).join(" · ") : w("Insert step","插入步骤");
         row.innerHTML=`<div class="case-inline-kinds" role="group" aria-label="${h(name)}">
-            ${choice("description",w("Write a step description","写步骤描述"))}
+            ${choice("action",w("Insert an action","插入操作"))}
             ${choice("check",w("Insert a check","插入验证"))}
+            ${choice("description",w("Write a step description","写步骤描述"))}
             ${supplement ? choice("supplement",supplement.label,supplement.reason) : ""}
             ${choice("reuse",w("Reference a case","引用已有用例"))}
             ${group && !group.edit ? choice("ruleGroup",w("Enable rule group","启用规则组"))+
@@ -168,10 +171,10 @@ export class InlineCaseInsertion {
                 this.send(supplement.message);
                 return;
             }
-            if (insertKind==="check") {
+            if (insertKind==="action" || insertKind==="check") {
                 s.pending=true;
                 this.update();
-                this.request("step",{kind:"check"});
+                this.request("step",{kind:insertKind});
                 return;
             }
             if (["reuse","ruleGroup","ruleOff"].includes(insertKind)) return this.showSearch(insertKind);
@@ -597,7 +600,7 @@ export class InlineCaseInsertion {
 
     refocusDescription() {
         if (this.session?.mode!=="description") return false;
-        this.status(this.words("Apply or cancel this description before saving the case.","请先添加或取消这条描述，再保存用例。"));
+        this.status(this.words("Apply or cancel this description first.","请先添加或取消这条描述。"));
         this.session.description.focus();
         return true;
     }

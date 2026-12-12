@@ -456,7 +456,7 @@ async function runExploration({ report, agent, ask, signal, onUpdate = async () 
         let data;
         try {
             data = await agent.call("run", { session, run_id: pending.runId, plan: scoped, output: "full", ...projection },
-                prefix ? {signal:combined} : undefined);
+                prefix || meta.phase==="retest" ? {signal:combined} : undefined);
         } catch (error) {
             return recover(pending, error);
         }
@@ -475,6 +475,7 @@ async function runExploration({ report, agent, ask, signal, onUpdate = async () 
         } finally { if (aborted) combined.removeEventListener("abort", aborted); guard(); }
     }
     const ctx = { report, local, sync, guard, stop, finding, run, ask: askModel, observe, isRepeatable: repeatable,
+        scopePlan: plan => scopePlan(plan, report.bundle, local),
         stateIdAt: async (runId, frameId) => (await stateAt(runId, frameId))?.id,
         get current() { return current; }, get frame() { return frame; } };
     try {

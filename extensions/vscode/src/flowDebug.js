@@ -50,7 +50,7 @@ class FlowDebugger {
 
     async start(message) {
         const b = this.bench, state = b.state, planRef = state.plan;
-        if (!planRef || !state.device || !state.devices.includes(state.device)) return;
+        if (!planRef || !state.device || state.deviceDisconnected || !state.devices.includes(state.device)) return;
         const document = await this.vscode.workspace.openTextDocument(this.vscode.Uri.parse(planRef.uri));
         const workflow = readWorkflow(document.getText());
         requireExecutableWorkflow(workflow,b.language);

@@ -93,7 +93,7 @@ export function repairView(model, run, language, button) {
     const {stage,issue,kind,label,stepName,proposed} = state;
     const upstream = kind==="upstream", wait = kind==="wait", navigation = kind==="navigation";
     const open = stage==="proposed" || stage==="failed";
-    const hasDevice = Boolean(model.devices.includes(model.device) || entry.source==="pytest");
+    const hasDevice = !model.deviceDisconnected && Boolean(model.devices.includes(model.device) || entry.source==="pytest");
     const sameDevice = !state.device || state.device===model.device;
     const ready = hasDevice && sameDevice && !issue;
     const control = (label,type,id,{off=false,primary=false}={}) => button(label,type,{attrs:{
@@ -114,6 +114,7 @@ export function repairView(model, run, language, button) {
     const block = !open ? "" : issue==="ruleSteps" ? w("pytest cannot verify inline rule-group steps.","pytest 暂不支持试跑用例内的规则组步骤。") :
         issue==="start" ? w("Add a starting condition to try this repair.","补齐起始条件后即可试跑。") :
         issue ? w("Finish the case draft to try this repair.","完成用例草稿后即可试跑。") :
+        model.deviceDisconnected ? w("Reconnect the phone to try this repair.","重新连接手机后即可试跑。") :
         !hasDevice ? w("Connect the phone to try this repair.","连接手机后即可试跑。") :
         !sameDevice ? w("Select the phone used in the failed run.","请选择失败运行使用的手机。") : "";
     let primary = "";

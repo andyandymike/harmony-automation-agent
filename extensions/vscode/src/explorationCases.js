@@ -123,8 +123,9 @@ function caseRoutes(report) {
     const baseline = report.steps.find(step=>step.key==="baseline" && step.runId && ["completed","failed"].includes(step.status));
     const branchIds = (report.branches || []).filter(branch=> report.routeMode==="fork" ? recordedFork(report,branch) :
         (branch.id==="baseline" && baseline && report.plan?.steps?.length) || completedBranch(report,branch)).map(b=>b.id);
-    const findingIds = report.routeMode==="fork" ? [] : report.findings.filter(f=>
-        f.plan?.steps?.length && f.kind==="failure" || f.kind==="review" && stepIds.includes(f.stepId)).map(f=>f.id);
+    const findingIds = report.findings.filter(f=>
+        f.plan?.steps?.length && f.kind==="failure" && (report.routeMode!=="fork" || f.regressionPath) ||
+        f.kind==="review" && stepIds.includes(f.stepId)).map(f=>f.id);
     const source = report.sourceCase;
     const diffBranchIds = report.routeMode!=="fork" && report.status!=="paused" && report.mode==="flow" && source?.uri && source.digest && source.editable!==false ?
         branchIds.filter(id=>id!=="baseline") : [];
@@ -165,7 +166,7 @@ function explorationCandidate(report, request) {
     let plan, first, last, outcome, stepEvidence, name = report.goal;
     if (finding?.kind==="failure") {
         plan = finding.plan;
-        first = report.steps.find(s=>s.key==="baseline");
+        first = report.steps.find(s=>s.key===(report.routeMode==="fork" ? "prefix" : "baseline"));
         last = report.steps.find(s=>s.id===finding.stepId);
         stepId = last?.id;
         outcome = "checkFailed";
