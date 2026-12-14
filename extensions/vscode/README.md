@@ -4,6 +4,8 @@
 
 Operate a connected HarmonyOS phone, inspect the controls on its current screen, or replay a saved workflow from VS Code. Start a recording when you want to repeat a sequence.
 
+Follow the [illustrated guide](https://github.com/andyandymike/harmony-automation-agent/blob/main/docs/guide/Harmony-Agent-en.html) to record a test, replay it and investigate a failure. On GitHub, select **Download raw file** and open the saved HTML in a browser. The guide and all 25 screenshots work offline.
+
 ## Install
 
 Use desktop VS Code 1.101 or later in a trusted workspace. For a connected phone, run VS Code, Python 3.10+ and the official HDC tools on the same computer. This extension is version `0.20.34`. Workflows combining gestures and control steps require runtime `0.1.0a11` or later. Interactive workflow debugging requires at least `0.1.0a10`.

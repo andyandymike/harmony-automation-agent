@@ -4,6 +4,8 @@
 
 在 VS Code 里直接操作鸿蒙手机，查看当前页面的控件，或回放保存在电脑上的流程。需要重复一段操作时，再开始录制。
 
+跟着[图文指南](https://github.com/andyandymike/harmony-automation-agent/blob/main/docs/guide/Harmony-Agent-zh-CN.html)录制用例、回放并排查失败原因。在 GitHub 文件页点击 **Download raw file**，用浏览器打开保存的 HTML，即可离线阅读正文和查看全部 25 张截图。
+
 ## 安装
 
 使用桌面版 VS Code 1.101 或更新版本，并打开受信任的工作区。连接手机时，在同一台电脑上运行 VS Code、Python 3.10+ 和官方 HDC。扩展版本为 `0.20.34`。混合坐标手势与控件步骤需要运行时 `0.1.0a11` 或更新版本，交互式流程调试至少需要 `0.1.0a10`。
