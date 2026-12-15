@@ -8,7 +8,7 @@ The project provides a Python CLI, a [VS Code workbench](extensions/vscode/READM
 
 **VS Code workbench `0.20.34` is a development preview.** Workflows combining gestures and control steps use Python runtime `0.1.0a11` or later. Build or install the VSIX with the [workbench guide](extensions/vscode/README.md). See [compatibility](docs/compatibility.md) for tested environments and the [changelog](CHANGELOG.md) for runtime history.
 
-Follow the [illustrated VS Code guide](docs/guide/Harmony-Agent-en.html) to record a test, replay it and investigate a failure. On GitHub, select **Download raw file** and open the saved HTML in a browser. The guide and all 25 screenshots work offline.
+Follow the [illustrated VS Code guide](docs/guide/Harmony-Agent-en.html) to record a test, replay it and investigate a failure. On GitHub, select **Download raw file** and open the saved HTML in a browser. The offline guide covers 8 topics with 20 GIF walkthroughs and 25 screenshots. Play a demo next to the instructions, pause it or step through each action.
 
 ## What it does
 

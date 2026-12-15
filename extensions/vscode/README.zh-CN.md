@@ -4,7 +4,7 @@
 
 在 VS Code 里直接操作鸿蒙手机，查看当前页面的控件，或回放保存在电脑上的流程。需要重复一段操作时，再开始录制。
 
-跟着[图文指南](https://github.com/andyandymike/harmony-automation-agent/blob/main/docs/guide/Harmony-Agent-zh-CN.html)录制用例、回放并排查失败原因。在 GitHub 文件页点击 **Download raw file**，用浏览器打开保存的 HTML，即可离线阅读正文和查看全部 25 张截图。
+跟着[图文指南](https://github.com/andyandymike/harmony-automation-agent/blob/main/docs/guide/Harmony-Agent-zh-CN.html)录制用例、回放并排查失败原因。在 GitHub 文件页点击 **Download raw file**，用浏览器打开保存的 HTML，即可离线阅读。指南按 8 个主题收录了 20 段 GIF 演示和 25 张截图。点开步骤旁的演示，可以暂停或逐步查看操作。
 
 ## 安装
 

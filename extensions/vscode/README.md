@@ -4,7 +4,7 @@
 
 Operate a connected HarmonyOS phone, inspect the controls on its current screen, or replay a saved workflow from VS Code. Start a recording when you want to repeat a sequence.
 
-Follow the [illustrated guide](https://github.com/andyandymike/harmony-automation-agent/blob/main/docs/guide/Harmony-Agent-en.html) to record a test, replay it and investigate a failure. On GitHub, select **Download raw file** and open the saved HTML in a browser. The guide and all 25 screenshots work offline.
+Follow the [illustrated guide](https://github.com/andyandymike/harmony-automation-agent/blob/main/docs/guide/Harmony-Agent-en.html) to record a test, replay it and investigate a failure. On GitHub, select **Download raw file** and open the saved HTML in a browser. The offline guide covers 8 topics with 20 GIF walkthroughs and 25 screenshots. Play a demo next to the instructions, pause it or step through each action.
 
 ## Install
 

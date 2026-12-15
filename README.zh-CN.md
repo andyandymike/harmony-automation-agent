@@ -8,7 +8,7 @@
 
 **VS Code 工作台 `0.20.34` 是开发预览版。** 混合坐标手势与控件步骤需要 Python 运行时 `0.1.0a11` 或更新版本。[工作台指南](extensions/vscode/README.zh-CN.md)提供 VSIX 的构建和安装方式。已验证环境见[兼容性](docs/compatibility.md)，运行时版本历史见 [CHANGELOG](CHANGELOG.md)。项目默认文档语言为英文。
 
-跟着 [VS Code 图文指南](docs/guide/Harmony-Agent-zh-CN.html)录制用例、回放并排查失败原因。在 GitHub 文件页点击 **Download raw file**，用浏览器打开保存的 HTML，即可离线阅读正文和查看全部 25 张截图。
+跟着 [VS Code 图文指南](docs/guide/Harmony-Agent-zh-CN.html)录制用例、回放并排查失败原因。在 GitHub 文件页点击 **Download raw file**，用浏览器打开保存的 HTML，即可离线阅读。指南按 8 个主题收录了 20 段 GIF 演示和 25 张截图。点开步骤旁的演示，可以暂停或逐步查看操作。
 
 ## 功能
 
