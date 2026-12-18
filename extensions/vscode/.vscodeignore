@@ -8,6 +8,8 @@
 !LICENSE
 !src/**/*.js
 !src/**/*.py
+!dist/runtime/start.py
+!dist/runtime/harmony_agent/*.py
 !media/**/*.css
 !media/**/*.js
 !media/device.svg

@@ -40,7 +40,7 @@ async function previewHarness(t) {
     function node(id) {
         return {
             id, dataset:{}, handlers:{}, children:[], value:"", span:{},
-            getContext:()=>({}), setAttribute(){}, querySelector(){ return this.span; },
+            getContext:()=>({drawImage(){}}), setAttribute(name,value){ this[name]=value; }, querySelector(){ return this.span; },
             addEventListener(name,fn){ this.handlers[name]=fn; },
             replaceChildren(...children){ this.children=children; },
             focus(){ this.focused=true; },
@@ -61,11 +61,20 @@ async function previewHarness(t) {
     assert.deepEqual(messages.pop(),{channel:"live",type:"ready"});
     const update=(language,changes)=>events.message({data:{type:"state",language,text:messagesFor(language),
         epoch:9,connected:false,devices:[],streaming:false,tool:"recordings",...changes}});
-    return { nodes, messages, update, picker };
+    return { nodes, messages, update, picker, receive:data=>events.message({data}) };
 }
 
-test("preview recovery actions use settings, retry, focus or reconnect and preserve pending AI review while disconnected", async t => {
-    const {nodes, messages, update, picker} = await previewHarness(t);
+test("live preview", async t => {
+    const preview = await previewHarness(t);
+    await t.test("recovery actions use settings, retry, focus or reconnect and preserve pending AI review while disconnected",
+        () => checkRecovery(preview));
+    await t.test("recording starts with elements and supports manual mode changes before and during a recording",
+        () => checkRecordingModes(preview));
+    await t.test("a pending tap finishes in its original mode and cancellation is not reported as a sent gesture",
+        context => checkGestureBoundary(context, preview));
+});
+
+async function checkRecovery({nodes, messages, update, picker}) {
     for (const language of ["zh-CN","en"]) {
         const show = changes => update(language,changes);
         const labels = messagesFor(language);
@@ -73,10 +82,10 @@ test("preview recovery actions use settings, retry, focus or reconnect and prese
         assert.ok(nodes["empty-retry"].hidden && nodes["empty-settings"].hidden);
         show({lookupError:"HDC missing"});
         assert.equal(nodes["empty-detail"].textContent,"HDC missing");
-        assert.equal(nodes["empty-settings"].textContent,labels.stationSetup);
+        assert.equal(nodes["empty-settings"].textContent,labels.detectEnvironment);
         assert.equal(nodes["empty-settings"].hidden,false);
         nodes["empty-settings"].handlers.click();
-        assert.deepEqual(messages.pop(),{type:"settings"});
+        assert.deepEqual(messages.pop(),{type:"detectEnvironment"});
         show({runtimeError:"Runtime missing"});
         assert.equal(nodes["empty-settings"].textContent,labels.selectProjectRuntime);
         nodes["empty-settings"].handlers.click();
@@ -117,4 +126,86 @@ test("preview recovery actions use settings, retry, focus or reconnect and prese
         assert.equal(nodes["live-preview"].dataset.stage,"snapshot");
         assert.ok(nodes.empty.hidden && nodes["phone-controls"].hidden);
     }
-});
+}
+
+async function checkRecordingModes({nodes, messages, update}) {
+    const controls = nodes["record-controls-mode"], coordinates = nodes["record-coordinates-mode"];
+    const click = async button => {
+        button.handlers.click();
+        await new Promise(setImmediate);
+        return messages.pop();
+    };
+    for (const language of ["zh-CN","en"]) {
+        const t = messagesFor(language);
+        const show = fields => update(language,{connected:true,device:"A",devices:["A"],...fields});
+        show();
+        assert.equal(nodes["recording-mode"].hidden,false);
+        assert.equal(nodes["recording-mode-label"].textContent,t.recordingMode);
+        assert.equal(controls.textContent,t.recordFormatControls);
+        assert.equal(coordinates.textContent,t.recordFormatCoordinates);
+        assert.equal(controls["aria-pressed"],"true");
+        assert.deepEqual(await click(nodes.record),{type:"startRecord",stepFormat:"controls"});
+        for (const draftLocation of ["auto","preview","phone"]) {
+            const recording = {recording:true,draftLocation,draftFormat:"controls"};
+            show({...recording,busy:true});
+            assert.ok(controls.disabled && coordinates.disabled);
+            show(recording);
+            assert.equal(nodes["recording-mode"].hidden,false);
+            assert.deepEqual(await click(coordinates),{type:"setRecordingMode",stepFormat:"coordinates"});
+            assert.ok(controls.disabled && coordinates.disabled);
+            show({...recording,draftFormat:"coordinates"});
+            assert.equal(coordinates["aria-pressed"],"true");
+            assert.deepEqual(await click(controls),{type:"setRecordingMode",stepFormat:"controls"});
+        }
+        show({recording:false,draftLocation:"phone",draftFormat:"coordinates"});
+        assert.ok(nodes["recording-mode"].hidden);
+        show();
+        coordinates.handlers.click();
+        show();
+        assert.equal(coordinates["aria-pressed"],"true");
+        assert.deepEqual(await click(nodes.record),{type:"startRecord",stepFormat:"coordinates"});
+        show({recording:true,draftLocation:"preview",draftFormat:"coordinates"});
+        show();
+        assert.equal(controls["aria-pressed"],"true");
+        show({tool:"exploration"});
+        assert.ok(nodes["recording-mode"].hidden);
+    }
+}
+
+async function checkGestureBoundary(t,{nodes, messages, update, receive}) {
+    const canvas = nodes.screen;
+    canvas.setPointerCapture = () => {};
+    canvas.getBoundingClientRect = () => ({width:100,height:200,left:0,top:0});
+    global.createImageBitmap = async () => ({width:100,height:200,close(){}});
+    t.after(() => { delete global.createImageBitmap; });
+    update("zh-CN",{connected:true,device:"A",devices:["A"],streaming:true,recording:true,
+        draftLocation:"auto",draftFormat:"controls"});
+    receive({type:"frame",epoch:9,geometry:1,width:100,height:200});
+    await new Promise(setImmediate);
+    assert.ok(!nodes.home.disabled && !nodes.recents.disabled);
+    messages.length = 0;
+    const tap = {clientX:30,clientY:40,button:0,pointerId:1,pointerType:"mouse",preventDefault(){}};
+    canvas.handlers.pointerdown({...tap,timeStamp:10});
+    canvas.handlers.pointerup({...tap,timeStamp:20});
+    assert.equal(messages.length,0);
+    nodes["record-coordinates-mode"].handlers.click();
+    assert.equal(messages.length,1);
+    assert.deepEqual(messages.pop().input,{kind:"click",x:30,y:40});
+    receive({type:"gestureResult",epoch:9,cancelled:true});
+    await new Promise(setImmediate);
+    assert.equal(nodes["last-tap"].textContent,"");
+    assert.equal(nodes.feedback.textContent,messagesFor("zh-CN").recordingSkipped);
+    assert.equal(nodes.feedback.dataset.error,"false");
+    assert.deepEqual(messages,[{type:"setRecordingMode",stepFormat:"coordinates"}]);
+    for (const draftFormat of ["coordinates","controls"]) {
+        update("zh-CN",{connected:true,device:"A",devices:["A"],streaming:true,recording:true,
+            draftLocation:"preview",draftFormat});
+        for (const at of [50,100]) {
+            canvas.handlers.pointerdown({...tap,timeStamp:at});
+            canvas.handlers.pointerup({...tap,timeStamp:at+10});
+        }
+        assert.equal(messages.pop().input.kind,"doubleClick");
+        receive({type:"gestureResult",epoch:9});
+        assert.equal(nodes["last-tap"].textContent.includes("30, 40"),draftFormat==="coordinates");
+    }
+}

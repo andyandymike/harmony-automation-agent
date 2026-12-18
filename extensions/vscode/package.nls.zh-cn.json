@@ -1,5 +1,6 @@
 {
   "command.selectProjectRuntime": "选择项目运行时",
+  "command.detectEnvironment": "自动检测并配置环境",
   "command.aiChat": "在外部 AI 聊天中继续",
   "config.aiProvider": "工作台内执行 AI 任务使用的模型来源。",
   "config.codexPath": "可选，填写已登录的 Codex CLI 可执行文件路径。",
@@ -16,9 +17,9 @@
   "command.openEvidence": "打开已导出的证据",
   "command.askAI": "用 AI 操作手机",
   "mcp.phoneTools": "Harmony Agent 手机工具",
-  "config.cliPath": "已安装的 harmony-agent 可执行文件路径。留空时使用 HARMONY_AGENT_CLI 或 PATH 中的可执行文件。",
-  "config.hdcPath": "可选的本机 HDC 可执行文件路径。留空时由 Harmony Agent 查找。",
-  "config.mcpPythonPath": "供 MCP 服务使用的 Python 解释器，需已安装 harmony-automation-agent。留空时使用工作台 CLI 所在的 Python 环境。",
+  "config.cliPath": "打开工作台时自动查找并填入已安装的 harmony-agent。未安装 CLI 时，可使用插件内置的运行时代码和本机 Python 3.10+。",
+  "config.hdcPath": "打开工作台时从环境变量和常见 SDK 安装目录自动查找并填入 HDC 可执行文件。手动填写可指定版本。",
+  "config.mcpPythonPath": "用于 MCP 和调试的 Python。打开工作台时自动检测 CLI 对应的解释器，或为插件内置运行时查找兼容的本机 Python。",
   "config.codexProjectPath": "交给 Codex 桌面应用时打开的本机项目。留空时使用当前本地工作区或选择文件夹。",
   "config.stateDir": "存放共享设备会话和运行证据的绝对目录。留空时使用 VS Code 的工作区存储。更改后请重新加载窗口。",
   "config.language": "工作台语言。auto 跟随 VS Code 显示语言。"

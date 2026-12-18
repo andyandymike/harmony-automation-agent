@@ -11,7 +11,7 @@ const { hasRuleSteps } = require("./caseRuleSteps");
 const { validateScenario } = require("./network");
 const { finishPytest } = require("./pytestReport");
 const { journalPath } = require("./runProgress");
-const { pythonPath } = require("./projectRuntime");
+const { pythonPath, toolPath, projectHdc } = require("./projectRuntime");
 
 const templatePath = path.join(__dirname, "templates", "pytest_case.py");
 
@@ -129,8 +129,8 @@ async function startPytest(vscode, bench, entry, {workflowOverride, repairPlan, 
         candidate = source?.format === "harmony-agent.workflow-scenario" ? source.workflow : source;
         if (readiness(candidate)) throw new Error("A candidate must contain a runnable workflow.");
     }
-    const cli = runtime?.cli || bench.config.get("cliPath");
-    const hdc = runtime?.hdc || bench.config.get("hdcPath");
+    const cli = runtime?.cli || toolPath(bench, "cliPath");
+    const hdc = projectHdc(bench);
     if (cli) env.HARMONY_AGENT_CLI = cli;
     if (hdc) env.HARMONY_HDC = hdc;
     if (entry.requiresRuleGroup && !process.env.HARMONY_RULE_GROUP_FIXTURE) {
@@ -141,9 +141,10 @@ async function startPytest(vscode, bench, entry, {workflowOverride, repairPlan, 
         if (!fixture) return;
         env.HARMONY_RULE_GROUP_FIXTURE = fixture;
     }
-    let python = runtime?.python || process.env.HARMONY_PYTEST_PYTHON || "python";
+    const project = runtime === bench.projectRuntime?.portable ? undefined : runtime;
+    let python = project?.python || process.env.HARMONY_PYTEST_PYTHON || runtime?.python || "python";
     const pythonExtension = vscode.extensions?.getExtension("ms-python.python");
-    if (!runtime && pythonExtension && !process.env.HARMONY_PYTEST_PYTHON) {
+    if (!project && pythonExtension && !process.env.HARMONY_PYTEST_PYTHON) {
         const api = await pythonExtension.activate();
         const active = api.environments?.getActiveEnvironmentPath(script);
         if (active) python = (await api.environments.resolveEnvironment(active))?.executable?.uri?.fsPath || python;

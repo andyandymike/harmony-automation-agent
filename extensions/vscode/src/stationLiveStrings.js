@@ -35,7 +35,6 @@ module.exports = {
     stationCancelled: ["Stopped. Check the phone before retrying any unconfirmed input.", "已停止。尚未确认的输入结果未知，请先核对手机画面。"],
     stationHidePreview: ["Hide screen", "折叠画面"],
     stationShowPreview: ["Show screen", "展开画面"],
-    stationSetup: ["Open settings", "打开设置"],
     stationRetry: ["Check again", "重新检测"],
     stationPickDevice: ["Choose a phone", "选择设备"],
     stationWaitingForDevice: ["Connect via USB, unlock the phone and allow debugging.", "请用 USB 线连接手机，解锁并允许调试。"],
@@ -56,6 +55,6 @@ module.exports = {
     stationReadResult: ["Interpret screen with AI", "用 AI 解读屏幕"],
     stationOfflineWork: ["You can open a local workflow or review a saved report in Tests.", "可在「测试」中打开本地流程或查看已保存的报告。"],
     stationFoundPhones: ["Detected phones · {n}", "已发现 {n} 台设备"],
-    stationSetupHelp: ["Check the Agent and HDC settings, then check for devices again.", "请检查 Agent 和 HDC 设置，然后重新检测设备。"],
+    stationSetupHelp: ["Use the setup button in the preview to check your tools, then retry.", "点预览区的配置按钮检查环境，然后重试。"],
     stationPreviewHelp: ["Reconnect to try the preview again.", "点「重新连接」重试预览。"],
 };

@@ -20,6 +20,18 @@ function latch() {
     return { promise, resolve };
 }
 
+// Deliberately cancel unless the test opts in to a particular fallback.
+function coordinateChoices(...answers) {
+    const prompts = [];
+    const host = vscode => {
+        vscode.window.showWarningMessage = async (message,options,choice) => {
+            prompts.push({message,options,choice});
+            return await answers.shift() ? choice : undefined;
+        };
+    };
+    return {prompts,host};
+}
+
 // Drive the same commands and webview messages as an installed extension.
 function openWorkbench(agent, recorder = {}, display, selectedPlan, runs = [], configureHost, {openOnStart = true} = {}) {
     const commands = new Map();
@@ -1207,7 +1219,8 @@ test("one-click workbench recording retains acknowledged steps across a failed a
     assert.equal(bench.state.run.cleanup,"detached");
 });
 
-test("the phone preview records stable control actions and blocks ambiguous or unsupported input", async t => {
+test("the phone preview records stable actions and lets users cancel unlocatable or unsupported gestures", async t => {
+    const {prompts,host} = coordinateChoices();
     let frame = 0, focused = false, overlapped = false;
     const bounds = (left,top,right,bottom)=>({left,top,right,bottom});
     const node = (ref,fields)=>({ref,visible:true,bundleName:"test.phone",...fields});
@@ -1232,7 +1245,7 @@ test("the phone preview records stable control actions and blocks ambiguous or u
     },{
         async nextFrame(){return {data:Buffer.from([1]),width:100,height:200,mime:"image/jpeg"};},
         async close(){}
-    });
+    },undefined,[],host);
     t.after(()=>bench.deactivate());
     const live = bench.openLive();
     await live.send({type:"ready"});
@@ -1243,19 +1256,26 @@ test("the phone preview records stable control actions and blocks ambiguous or u
     const send = (input,anchor) => live.send({type:"gesture",epoch,geometry,input,anchor});
     const tap = {kind:"click",x:44,y:60};
     await send({kind:"typeText",text:"before focus"});
-    assert.match(live.messages.at(-1).error,/input field/);
+    assert.match(prompts[0].message,/input field/);
+    assert.doesNotMatch(prompts[0].options.detail,/before focus/);
+    assert.equal(live.messages.at(-1).cancelled,true);
     overlapped = true;
     await send(tap);
-    assert.match(live.messages.at(-1).error,/uniquely/);
+    assert.match(prompts[1].message,/overlap/);
+    assert.equal(live.messages.at(-1).cancelled,true);
     overlapped = false;
     await send({...tap,kind:"longClick"});
-    assert.match(live.messages.at(-1).error,/Screen coordinates/);
+    assert.match(prompts[2].message,/gesture/);
+    assert.equal(live.messages.at(-1).cancelled,true);
+    assert.ok(prompts.every(p=>p.options.modal));
+    assert.equal(bench.state.draft.steps.length,0);
     assert.deepEqual(actions,[]);
     await send(tap);
     await send({kind:"swipe",x:30,y:188,toX:30,toY:80},{x:30,y:145});
     await send({kind:"click",x:40,y:18});
     await send({kind:"typeText",text:"cart"});
     await send({kind:"back"});
+    assert.equal(prompts.length,3);
     assert.deepEqual(actions.map(([command,input])=>[command,input.target?.ref]),[
         ["press","@button"],["scroll","@list"],["press","@input"],["fill","@input"],["back",undefined],
     ]);
@@ -1398,7 +1418,7 @@ test("phone gestures flush before saving, replay in order, and remain readable i
     await bench.send("startRecord", { location: "phone", stepFormat: "coordinates" });
     assert.equal(bench.state.draft.location, "phone");
     assert.equal(bench.state.draft.stepFormat, "coordinates");
-    assert.equal(capture.withControls, false);
+    assert.equal(capture.withControls, true); // Can switch to elements without dropping touches.
     capture.onStep({ command: "deviceGesture", input: { kind: "back" }, label: "" });
     assert.equal(bench.state.draft.steps.length, 1);
     await bench.send("stopRecord");
@@ -1518,6 +1538,7 @@ test("stopping a coordinate replay during touch discovery prevents dispatch, whi
 });
 
 test("phone control recording follows page changes and saves one ordered mixed workflow", async t => {
+    const {prompts,host} = coordinateChoices(true,true);
     const bundleName = "test.phone";
     const bounds = (left,top,right,bottom) => ({left,top,right,bottom});
     const node = (ref,props) => ({ref,bundleName,visible:true,...props});
@@ -1552,7 +1573,7 @@ test("phone control recording follows page changes and saves one ordered mixed w
             return {async stop() {capture.onStep(longPress);}};
         },
         async replayGesture() {assert.fail("Recording must not dispatch touch input");},
-    });
+    },undefined,undefined,[],host);
     t.after(()=>bench.deactivate());
 
     await bench.send("devices");
@@ -1567,6 +1588,8 @@ test("phone control recording follows page changes and saves one ordered mixed w
     await new Promise(setImmediate);
     capture.onStep(tap(20,70),{id:"repeat",type:"Button",bundleName,bounds:firstDuplicate});
     await bench.send("stopRecord");
+    assert.equal(prompts.length,2);
+    assert.ok(prompts.every(p=>p.options.detail.includes("already performed")));
     assert.deepEqual(bench.state.draft.steps.map(step=>step.command),["press","press","deviceGesture","deviceGesture"]);
     await bench.send("savePlan",{startRef:"@open",goalRef:"@confirm",property:"visible",expected:true});
     const locator = id => ({bundleName,id});
@@ -1588,6 +1611,7 @@ test("phone control recording follows page changes and saves one ordered mixed w
 });
 
 test("automatic preview recording drains the phone monitor before replaying its first action", async t => {
+    const {prompts,host} = coordinateChoices(true,true);
     const observation = {frameId:"screen",quality:{complete:true},nodes:[
         {ref:"@open",id:"open",type:"Button",clickable:true,visible:true,bounds:{left:0,top:0,right:40,bottom:40}},
     ]};
@@ -1613,7 +1637,7 @@ test("automatic preview recording drains the phone monitor before replaying its 
     }, {
         async nextFrame() {return {data:Buffer.from([1]),width:100,height:200,mime:"image/jpeg"};},
         async close() {},
-    });
+    },undefined,[],host);
     t.after(()=>bench.deactivate());
     const live=bench.openLive();
     await live.send({type:"ready"});
@@ -1627,12 +1651,170 @@ test("automatic preview recording drains the phone monitor before replaying its 
     assert.equal(bench.state.draft.location,"preview");
     const unmatched={kind:"click",x:60,y:80};
     await send(unmatched);
+    assert.equal(prompts.length,2);
+    assert.match(prompts[0].options.detail,/already performed/);
+    assert.match(prompts[1].options.detail,/not been sent/);
+    assert.equal(bench.state.draft.stepFormat,"controls");
     assert.deepEqual(actions,[["stop"],["press","open"],["replay",unmatched]]);
     assert.deepEqual(bench.state.draft.steps.map(step=>step.command),["deviceGesture","press","deviceGesture"]);
     assert.deepEqual(bench.state.draft.steps[0],lateTouch);
     assert.deepEqual(bench.state.draft.steps[2].input,unmatched);
     await bench.send("stopRecord");
     assert.equal(actions.filter(([action])=>action==="stop").length,1);
+});
+
+async function previewRecorder(t,...answers) {
+    const {prompts,host} = coordinateChoices(...answers);
+    const view = {frameId:"page",quality:{complete:true},nodes:[
+        {ref:"@open",id:"open",type:"Button",visible:true,clickable:true,bounds:{left:0,top:0,right:40,bottom:40}},
+    ]};
+    const actions = [];
+    const screen = {pixel:1};
+    const bench = openWorkbench(async (command,input) => {
+        if (command === "devices") return {devices:[{id:"phone"}]};
+        if (command === "start") {
+            if (screen.readError) throw screen.readError;
+            return {observation:view};
+        }
+        if (command === "press") {
+            actions.push(["press",input.target.id]);
+            if (screen.pressError) throw screen.pressError;
+            return {observation:view};
+        }
+        if (command === "schema") return {"x-harmony-plan-features":["deviceGesture"]};
+        if (command === "run") {
+            actions.push(["run",input.plan]);
+            return {status:"completed",sessionCleanup:{status:"detached"}};
+        }
+        assert.ok(["attach","claim","release","detach"].includes(command),command);
+    },{
+        async startRecorder(){return {async stop(){}};},
+        async replayGesture(_,input){actions.push(["gesture",input]);},
+    },{
+        async nextFrame(){return {data:Buffer.from([screen.pixel]),width:100,height:200,mime:"image/jpeg"};},
+        async close(){},
+    },undefined,[],host);
+    t.after(()=>bench.deactivate());
+    const live=bench.openLive();
+    await live.send({type:"ready"});
+    const {epoch}=live.messages.at(-1);
+    const frame=()=>live.send({type:"nextFrame",epoch});
+    await frame();
+    const {geometry}=live.messages.at(-1);
+    const tap=async (x=15) => {
+        await live.send({type:"gesture",epoch,geometry,input:{kind:"click",x,y:15}});
+        return live.messages.at(-1);
+    };
+    return {bench,tap,actions,prompts,screen,view,frame};
+}
+
+test("default preview asks before dispatch, cancellation skips and a one-off choice leaves elements on", async t=>{
+    const choice = latch();
+    const {bench,tap,actions,prompts,view,screen} = await previewRecorder(t,false,choice.promise,false);
+    await bench.send("startRecord");
+    assert.equal(bench.state.draft.stepFormat,"controls");
+    view.quality.complete=false;
+    assert.equal((await tap()).cancelled,true);
+    assert.match(prompts[0].message,/incomplete UI tree/);
+    assert.equal(bench.state.draft.steps.length,0);
+    view.quality.complete=true;
+    const unmatched=tap(80);
+    await new Promise(setImmediate);
+    assert.deepEqual(actions,[]);
+    assert.equal(prompts[1].options.modal,true);
+    assert.match(prompts[1].message,/No interactive element/);
+    assert.match(prompts[1].options.detail,/80, 15/);
+    choice.resolve(true);
+    assert.equal((await unmatched).error,undefined);
+    await tap();
+    screen.readError=Object.assign(new Error("Bad layout"),{code:"INVALID_LAYOUT"});
+    assert.equal((await tap()).cancelled,true);
+    assert.equal(prompts.length,3);
+    assert.deepEqual(actions,[["gesture",{kind:"click",x:80,y:15}],["press","open"]]);
+    assert.deepEqual(bench.state.draft.steps.map(s=>s.command),["deviceGesture","press"]);
+    assert.equal(bench.state.draft.stepFormat,"controls");
+    assert.ok(!bench.state.error);
+});
+
+test("a changed preview invalidates pending coordinates and a failed press never retries by coordinates",async t=>{
+    const choice=latch();
+    const {bench,tap,actions,prompts,screen,frame}=await previewRecorder(t,choice.promise,true);
+    await bench.send("startRecord",{stepFormat:"controls"});
+    const pending=tap(90);
+    await new Promise(setImmediate);
+    assert.equal(prompts.length,1);
+    screen.pixel++;
+    await frame();
+    choice.resolve(true);
+    assert.match((await pending).error,/preview changed/);
+    assert.deepEqual(actions,[]);
+    screen.pressError=new Error("Acknowledgement missing");
+    assert.match((await tap()).error,/Acknowledgement missing/);
+    assert.deepEqual(actions,[["press","open"]]);
+    assert.equal(prompts.length,1);
+    assert.equal(bench.state.draft.steps.length,0);
+});
+
+test("recording mode switches preserve earlier steps, final checks and replay even when ending on coordinates",async t=>{
+    const {bench,tap,actions,prompts}=await previewRecorder(t);
+    await bench.send("startRecord",{stepFormat:"coordinates"});
+    assert.equal(bench.state.draft.location,"auto");
+    await tap();
+    await bench.send("setRecordingMode",{stepFormat:"controls"});
+    assert.deepEqual(bench.state.draft.start,[]);
+    await tap();
+    await bench.send("setRecordingMode",{stepFormat:"invalid"});
+    assert.equal(bench.state.draft.stepFormat,"controls");
+    await bench.send("setRecordingMode",{stepFormat:"coordinates"});
+    await tap();
+    await bench.send("stopRecord");
+    assert.deepEqual(actions.map(a=>a[0]),["gesture","press","gesture"]);
+    assert.deepEqual(prompts,[]);
+    assert.equal(bench.state.draft.end[0].ref,"@open");
+    await bench.send("savePlan",{goalRef:"@open",property:"visible",expected:true});
+    assert.deepEqual(bench.saved.steps.map(s=>s.command),["deviceGesture","press","deviceGesture"]);
+    assert.deepEqual(bench.saved.steps[1].input.target,{id:"open"});
+    assert.deepEqual(bench.saved.goals[0].selector,{id:"open"});
+    await bench.send("run");
+    assert.deepEqual(actions.at(-1),["run",bench.saved]);
+    await bench.send("startRecord");
+    assert.equal(bench.state.draft.stepFormat,"controls");
+});
+
+test("phone decisions preserve touch order across a mode change and never replay a skipped touch",async t=>{
+    const choice=latch();
+    const {prompts,host}=coordinateChoices(choice.promise,false);
+    const bounds={left:0,top:0,right:50,bottom:50};
+    const observation={frameId:"screen",quality:{complete:true},nodes:[
+        {ref:"@open",id:"open",type:"Button",visible:true,clickable:true,bounds},
+    ]};
+    let capture;
+    const bench=openWorkbench(async command=>{
+        if (command==="devices") return {devices:[{id:"phone"}]};
+        assert.equal(command,"start");
+        return {observation};
+    },{
+        async startRecorder(options){capture=options;return {async stop(){}};},
+        async replayGesture(){assert.fail("Must not inject phone touches");},
+    },undefined,undefined,[],host);
+    t.after(()=>bench.deactivate());
+    const touch=(x,control)=>capture.onStep({command:"deviceGesture",input:{kind:"click",x,y:15}},control);
+    await bench.send("devices");
+    await bench.send("startRecord",{stepFormat:"coordinates"});
+    touch(10);
+    await bench.send("setRecordingMode",{stepFormat:"controls"});
+    touch(15,{id:"open",type:"Button",bounds});
+    touch(20);
+    touch(30);
+    await bench.send("setRecordingMode",{stepFormat:"coordinates"});
+    touch(40);
+    assert.equal(prompts.length,1);
+    assert.equal(bench.state.draft.steps.length,2);
+    const stop=bench.send("stopRecord");
+    choice.resolve(true);
+    await stop;
+    assert.equal(prompts.length,2);
+    assert.deepEqual(bench.state.draft.steps.map(s=>s.input.target?.id || s.input.x),[10,"open",20,40]);
 });
 
 test("automatic recording still offers the preview when phone touch capture is unavailable", async t => {
@@ -1652,7 +1834,8 @@ test("automatic recording still offers the preview when phone touch capture is u
     assert.equal(bench.state.recording,false);
 });
 
-test("phone recording keeps coordinates if the touch evidence is stale or the next tree has not arrived", async t => {
+test("phone recording asks before keeping coordinates if the touch evidence is stale or the next tree has not arrived", async t => {
+    const {prompts,host} = coordinateChoices(true,true);
     const pending = latch();
     const bounds = {left:0,top:0,right:50,bottom:50};
     const observation = {frameId:"first",quality:{complete:true},nodes:[
@@ -1669,7 +1852,7 @@ test("phone recording keeps coordinates if the touch evidence is stale or the ne
             capture = options;
             return {async stop() {}};
         },
-    });
+    },undefined,undefined,[],host);
     t.after(()=>bench.deactivate());
     await bench.send("devices");
     await bench.send("startRecord",{location:"phone",stepFormat:"controls"});
@@ -1678,6 +1861,7 @@ test("phone recording keeps coordinates if the touch evidence is stale or the ne
     capture.onStep(step,{id:"open",type:"Button",bounds});
     pending.resolve();
     await bench.send("stopRecord");
+    assert.equal(prompts.length,2);
     await bench.send("savePlan");
     assert.deepEqual(bench.saved,{format:"harmony-agent.device-recording",version:1,steps:[step,step]});
 });

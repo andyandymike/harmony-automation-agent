@@ -13,17 +13,18 @@ const keyboard = byId("phone-keyboard");
 const textForm = byId("phone-text-form");
 const textField = byId("phone-text");
 const sendText = byId("phone-text-send");
+const modeButtons = {controls: byId("record-controls-mode"), coordinates: byId("record-coordinates-mode")};
+let nextRecordingFormat = "controls";
+let changingMode = false;
 let state;
 let frame;
 let requestPending = false;
 let sending;
 let lastTap;
-const isControlRecording = () => state?.recording && state.draftLocation === "preview" &&
-    state.draftFormat === "controls" && !state.draftAutomatic;
 
 function canTouch() {
     return frame?.epoch === state?.epoch && state?.streaming && !state.disconnected && !state.error &&
-        !state.picking && !state.busy && !sending &&
+        !state.picking && !state.busy && !sending && !changingMode &&
         (!state.draftLocation || (state.recording && state.draftLocation !== "phone"));
 }
 
@@ -67,8 +68,8 @@ function updateEmpty(connectionState) {
     retry.textContent = t.stationRetry;
     retry.disabled = Boolean(state.busy || state.discovering);
     settings.hidden = kind!=="setup";
-    settings.textContent = state.runtimeError ? t.selectProjectRuntime : t.stationSetup;
-    settings.disabled = Boolean(state.busy && state.runtimeError);
+    settings.textContent = state.runtimeError ? t.selectProjectRuntime : t.detectEnvironment;
+    settings.disabled = Boolean(state.busy || state.recording || state.captureActive || state.discovering);
     choose.hidden = kind!=="select";
     choose.textContent = t.stationPickDevice;
     choose.disabled = Boolean(state.busy || state.draftLocation || state.captureActive);
@@ -78,7 +79,7 @@ function status() {
     const t = state.text;
     const status = byId("status");
     const recordingHere = state.recording && state.draftLocation !== "phone";
-    const recordingControls = isControlRecording();
+    const recordingControls = recordingHere && state.draftFormat === "controls";
     const waiting = frame ? t.liveRefreshing : t.liveConnecting;
     const device = deviceConnection(state,t);
     status.textContent = state.picking ? t.stationFrozenScreen : device.kind!=="connected" ? device.status :
@@ -91,9 +92,8 @@ function status() {
     screenCanvas.dataset.touch = String(Boolean(canTouch()));
     const disabled = !canTouch();
     for (const button of navigation) {
-        const coordinateOnly = recordingControls && button.id !== "back";
-        button.disabled = disabled || coordinateOnly;
-        button.title = coordinateOnly ? t.recordingGestureOnly : button.id === "recents" ? t.stationRecentsHelp : "";
+        button.disabled = disabled;
+        button.title = button.id === "recents" ? t.stationRecentsHelp : "";
     }
     keyboard.disabled = disabled && textForm.hidden;
     byId("phone-controls").hidden = !state.connected || state.disconnected || state.picking || Boolean(state.error);
@@ -102,7 +102,13 @@ function status() {
         recordingHere ? t.stationRecordedTextHelp : t.stationPhoneTextHelp;
     const record = byId("record");
     record.hidden = !(state.recording || canOfferRecording());
-    record.disabled = Boolean(state.busy || (!state.recording && !state.connected));
+    record.disabled = Boolean(changingMode || state.busy || (!state.recording && !state.connected));
+    byId("recording-mode").hidden = record.hidden || Boolean(state.casePicking);
+    const format = state.recording ? state.draftFormat : nextRecordingFormat;
+    for (const [name, button] of Object.entries(modeButtons)) {
+        button.setAttribute("aria-pressed", String(name === format));
+        button.disabled = Boolean(record.disabled || sending || state.disconnected);
+    }
     record.dataset.recording = String(state.recording);
     buttonText("record", state.recording ? t.finish : t.beginRecording);
     record.title = state.recording ? t.screenCounter.replace("{n}", state.steps) : "";
@@ -119,7 +125,8 @@ function status() {
     byId("live-preview").dataset.connected = String(state.connected);
     byId("live-preview").dataset.disconnected = String(Boolean(state.disconnected));
     byId("size").textContent = frame && !state.picking ? `${frame.width} × ${frame.height}` : "";
-    byId("last-tap").textContent = lastTap && !state.picking ? `${t.stationLastTap}  ${lastTap.x}, ${lastTap.y}` : "";
+    // The raw pointer position does not describe a recorded element locator.
+    byId("last-tap").textContent = lastTap && !state.picking && !recordingControls ? `${t.stationLastTap}  ${lastTap.x}, ${lastTap.y}` : "";
     byId("gesture-help").hidden = !(state.picking || canTouch() || sending);
     byId("gesture-help").textContent = state.picking ? t.stationPickHint :
         recordingControls ? t.stationRecordedControlHint : t.liveGestureHint;
@@ -158,8 +165,15 @@ function update(message) {
         textField.value = "";
     }
     const switchedDevice = state?.device !== message.device;
+    if (switchedDevice || (state?.recording && !message.recording)) nextRecordingFormat = "controls";
+    if (!message.busy) changingMode = false;
     state = message;
     const t = state.text;
+    byId("recording-mode-label").textContent = t.recordingMode;
+    modeButtons.controls.textContent = t.recordFormatControls;
+    modeButtons.controls.title = t.recordElementsHelp;
+    modeButtons.coordinates.textContent = t.recordFormatCoordinates;
+    modeButtons.coordinates.title = t.recordCoordinatesHelp;
     byId("live-title").textContent = t.stationPreview;
     buttonText("back", t.phoneBack);
     buttonText("home", t.home);
@@ -207,9 +221,10 @@ window.addEventListener("message", ({ data }) => {
     if (data.type === "state") update(data);
     if (data.type === "frame") void draw(data);
     if (data.type === "gestureResult" && state?.epoch === data.epoch) {
-        if (!data.error && sending?.tap && sending.geometry === frame?.geometry && !state.picking) lastTap = sending.tap;
-        resolveSend(!data.error);
-        feedback(data.error || state.text.liveSent, Boolean(data.error));
+        const sent = !data.error && !data.cancelled;
+        if (sent && sending?.tap && sending.geometry === frame?.geometry && !state.picking) lastTap = sending.tap;
+        resolveSend(sent);
+        feedback(data.error || (data.cancelled ? state.text.recordingSkipped : state.text.liveSent), Boolean(data.error));
         status();
     }
 });
@@ -247,7 +262,7 @@ function send(input, anchor) {
     return done;
 }
 
-const gestures = installLiveGestures(screenCanvas, { canTouch, point, getFrame: () => frame, send, singleTap:isControlRecording });
+const gestures = installLiveGestures(screenCanvas, { canTouch, point, getFrame: () => frame, send });
 
 // A tap may be waiting for its second click. Finish it before menu actions
 // or the boundary of a recording.
@@ -290,7 +305,7 @@ connection.addEventListener("click", () => {
     void afterGestures(() => postLive({type,epoch:state.epoch}));
 });
 byId("empty-retry").addEventListener("click", () => postLive({type:"refresh"}));
-byId("empty-settings").addEventListener("click", () => vscode.postMessage({type:state.runtimeError ? "projectRuntime" : "settings"}));
+byId("empty-settings").addEventListener("click", () => vscode.postMessage({type:state.runtimeError ? "projectRuntime" : "detectEnvironment"}));
 byId("empty-choose").addEventListener("click", () => {
     const picker=document.querySelector('select[data-field="device"]');
     if (!picker || picker.disabled) return;
@@ -298,11 +313,28 @@ byId("empty-choose").addEventListener("click", () => {
     try { picker.showPicker?.(); } catch { /* Native pickers may be unavailable in a Webview. Focus still works. */ }
 });
 byId("preview-zoom").addEventListener("click", () => setPreviewExpanded(byId("live-preview").dataset.expanded !== "true"));
+for (const [stepFormat, button] of Object.entries(modeButtons)) {
+    button.addEventListener("click", () => {
+        if (!state.recording) {
+            nextRecordingFormat = stepFormat;
+            status();
+        } else if (stepFormat !== state.draftFormat) {
+            // Finish any pending tap under the old mode. Block new gestures until the host responds.
+            void afterGestures(() => {
+                if (!state.recording || button.disabled) return;
+                gestures.cancel();
+                changingMode = true;
+                status();
+                vscode.postMessage({ type: "setRecordingMode", stepFormat });
+            });
+        }
+    });
+}
 byId("record").addEventListener("click", () => void afterGestures(() => {
     if (state.recording) {
         postLive({ type: "stopRecord" });
     } else if (canOfferRecording()) {
-        vscode.postMessage({ type: "startRecord" });
+        vscode.postMessage({ type: "startRecord", stepFormat: nextRecordingFormat });
     }
 }));
 postLive({ type: "ready" });

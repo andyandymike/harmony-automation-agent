@@ -1,22 +1,30 @@
 # Installation
 
-Install the CLI first, verify device access, then add an [agent integration](integrations.md) if needed. Manual CLI and scripted use do not require an AI assistant.
+Choose the [VS Code workbench](../extensions/vscode/README.md) or a standalone CLI. Both support manual testing without an AI assistant.
 
 ## Prerequisites
 
 | Requirement | Setup |
 | --- | --- |
-| Python 3.10+ | Create a virtual environment for the package. |
+| Python 3.10+ | Install Python on the same computer as HDC. A virtual environment is recommended for a standalone CLI. |
 | Official HDC tools | Install through DevEco or HarmonyOS Command Line Tools. |
 | HarmonyOS device or emulator | Unlock it, enable debugging and authorize the execution host. Device-side UiTest must be available. |
 | Target app | Install it separately; opening an app requires its bundle and launch Ability. |
 | Input method, for text entry | Complete first-run setup. Verified `fill` needs a supported editable control with a stable ID unique within its app window. |
 
-Put HDC on PATH, set `HARMONY_HDC` to its executable path, set `HDC_HOME` to its containing directory, or pass `--hdc PATH`. Python and HDC must run where the device is accessible. A remote workspace or container does not automatically inherit another host's USB connection.
+For the standalone CLI, put HDC on PATH, set `HARMONY_HDC` to its executable path, set `HDC_HOME` to its containing directory, or pass `--hdc PATH`. Python and HDC must run where the device is accessible. A remote workspace or container does not automatically inherit another host's USB connection.
 
 The installed runtime has no third-party Python dependencies. Node, Hvigor, the app SDK and signing tools are needed only when building/signing an app, such as the optional [fixture](fixture.md). They are not needed to operate an already installed app. See [compatibility](compatibility.md) for tested environments and troubleshooting.
 
-## Install from source
+## Install the VS Code workbench
+
+In desktop VS Code 1.101 or later, select **Extensions → Install from VSIX…** and choose `harmony-agent-workbench-0.20.36.vsix`. Open a trusted workspace and select **Harmony Agent** in the Activity Bar. For device access, install local Python 3.10+ and official HDC from the DevEco SDK or HarmonyOS Command Line Tools.
+
+The workbench detects local tools, including common macOS installations outside your terminal's PATH. It fills available paths in user settings while keeping manual paths and your selected project runtime. If no external CLI is configured or found, the VSIX can run its bundled code with local Python. In this mode `harmonyAgent.cliPath` stays empty and you can skip the pip and wheel instructions below.
+
+Use **Harmony Agent: Detect and Configure Tools** in the Command Palette to check the selected paths after installing or moving tools. If settings are read-only, the workbench can still use detected paths in the current window. See the [workbench guide](../extensions/vscode/README.md) for workspace environments and manual overrides.
+
+## Install the standalone CLI from source
 
 ```sh
 git clone https://github.com/andyandymike/harmony-automation-agent.git
@@ -52,9 +60,9 @@ python -m venv .venv
 
 On POSIX hosts, substitute `.venv/bin/python` and `.venv/bin/harmony-agent`. Check the filename, reported version and matching documentation; do not substitute an older wheel when evaluating current source.
 
-The wheel includes the Python CLI and MCP adapter. Install the Skill and device tools separately as needed. The [VS Code workbench](../extensions/vscode/README.md) has its own VSIX build and installation steps and uses the installed Python runtime.
+The wheel includes the standalone Python CLI and MCP adapter. Install the Skill and device tools separately as needed.
 
-## Verify the installation
+## Verify the standalone CLI
 
 Check version and schema without a device:
 

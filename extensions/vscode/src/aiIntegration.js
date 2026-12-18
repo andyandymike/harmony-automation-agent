@@ -3,7 +3,7 @@
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const { createHash } = require("node:crypto");
-const { pythonPath } = require("./projectRuntime");
+const { pythonPath, toolPath } = require("./projectRuntime");
 
 const providerId = "harmonyAgent.phoneTools";
 const windows = process.platform === "win32";
@@ -38,8 +38,12 @@ async function cliInterpreter(command) {
             if (await isFile(python)) return python;
         }
     } else {
-        const envPython = path.join(scripts, "python");
-        if (await isFile(path.join(path.dirname(scripts), "pyvenv.cfg")) && await isFile(envPython)) return envPython;
+        if (await isFile(path.join(path.dirname(scripts), "pyvenv.cfg"))) {
+            for (const name of ["python", "python3"]) {
+                const envPython = path.join(scripts, name);
+                if (await isFile(envPython)) return envPython;
+            }
+        }
         // pip's POSIX entry point names the interpreter even for a --user install.
         const handle = await fs.open(entry, "r");
         try {
@@ -64,7 +68,7 @@ async function getMcpLaunch(workbench, { forProvider = false } = {}) {
         if (!forProvider) await manager.verifyPython(runtime);
         return { command: runtime.python, args, env: { PYTHONPATH: pythonPath(runtime) }, hdcPath };
     }
-    const chosen = workbench.config.get("mcpPythonPath");
+    const chosen = toolPath(workbench, "mcpPythonPath");
     const command = chosen ? await findExecutable(chosen) : await cliInterpreter(workbench.agent.executable);
     if (!command) {
         const message = /^zh\b/i.test(workbench.language)
@@ -102,4 +106,4 @@ function registerCopilotMcp(vscode, context, workbench) {
     }));
 }
 
-module.exports = { getMcpLaunch, registerCopilotMcp };
+module.exports = { getMcpLaunch, registerCopilotMcp, cliInterpreter };

@@ -8,21 +8,41 @@ Follow the [illustrated guide](https://github.com/andyandymike/harmony-automatio
 
 ## Install
 
-Use desktop VS Code 1.101 or later in a trusted workspace. For a connected phone, run VS Code, Python 3.10+ and the official HDC tools on the same computer. This extension is version `0.20.34`. Workflows combining gestures and control steps require runtime `0.1.0a11` or later. Interactive workflow debugging requires at least `0.1.0a10`.
+The `0.20.36` VSIX includes the Harmony Agent runtime. You can use the workbench without installing a separate CLI, wheel or pip package.
 
-To build from source, clone the [project repository](https://github.com/andyandymike/harmony-automation-agent), install Node.js 22+, and run the following from its root on Windows.
+1. Install desktop VS Code 1.101 or later and Python 3.10+ on the computer that connects to your phone. For device access, install official HDC through the DevEco SDK or HarmonyOS Command Line Tools.
+2. In VS Code, choose **Extensions → Install from VSIX…** and select `harmony-agent-workbench-0.20.36.vsix`.
+3. Open a trusted workspace and click **Harmony Agent** in the Activity Bar. The workbench checks for installed tools. On a Mac, you can launch VS Code from Finder. Discovery checks common DevEco Studio, Homebrew and Python locations even when those tools are absent from PATH.
 
-```powershell
-python -m venv .venv
-.venv/Scripts/python.exe -m pip install .
-Set-Location extensions/vscode
+### Check or change detected paths
+
+In the Command Palette, run **Harmony Agent: Detect and Configure Tools** to check the current paths or retry detection after installing a tool. You can also choose **Settings → Detect and configure tools** in the workbench.
+
+| VS Code user setting | What the workbench looks for |
+| --- | --- |
+| `harmonyAgent.hdcPath` | The HDC executable in your environment or a known SDK location. |
+| `harmonyAgent.cliPath` | An installed `harmony-agent` executable. This stays empty when the workbench uses the bundled runtime. |
+| `harmonyAgent.mcpPythonPath` | The interpreter associated with the CLI, or a local Python 3.10+ interpreter for the bundled runtime. |
+
+The workbench saves detected paths in user settings when it can. If settings are read-only, it can use the results in the current window. A selected project runtime takes priority. The workbench keeps paths you entered manually.
+
+If the workbench cannot find HDC, choose **Detect and configure tools → Choose DevEco or SDK…**. Select the DevEco Studio app, SDK folder or HDC file. The workbench finds HDC inside that location. For other outdated manual paths, select **Open settings**, clear the value and rerun detection.
+
+If the workbench finds a CLI inside your project's `.venv`, select it only if you trust it. The choice is remembered for this workspace only. Press Escape to skip it. When using a separate runtime, workflows combining gestures and control steps require `0.1.0a11` or later. Interactive debugging requires at least `0.1.0a10`.
+
+The workbench follows the VS Code display language. Set `harmonyAgent.language` to `en` or `zh-CN` to override it.
+
+### Build the VSIX from source
+
+For a local build, clone the [project repository](https://github.com/andyandymike/harmony-automation-agent), install Node.js 22+ and run these commands from the repository root.
+
+```sh
+cd extensions/vscode
 npm run package
-code --install-extension ./harmony-agent-workbench-0.20.34.vsix
+code --install-extension ./harmony-agent-workbench-0.20.36.vsix
 ```
 
-On macOS and Linux, use `.venv/bin/python` and `cd extensions/vscode`. If you already have the wheel and VSIX, use `python -m pip install --no-index --no-deps ./harmony_automation_agent-0.1.0a11-py3-none-any.whl` in your chosen environment and install the VSIX with **Extensions → Install from VSIX…**. Node.js is only needed to develop or build the extension.
-
-In VS Code User Settings, set `harmonyAgent.cliPath` to the absolute path of the repository's `.venv/Scripts/harmony-agent.exe` on Windows or `.venv/bin/harmony-agent` on macOS and Linux. Set `harmonyAgent.hdcPath` if HDC is outside PATH. The workbench follows the VS Code display language. Set `harmonyAgent.language` to `en` or `zh-CN` to override it.
+If the `code` command is unavailable, install the generated VSIX from the Extensions menu. For a separate CLI to run from your terminal, follow the [standalone installation guide](https://github.com/andyandymike/harmony-automation-agent/blob/main/docs/installation.md).
 
 ### Project runtime
 
@@ -40,7 +60,7 @@ A local project can provide `.harmony-agent/runtime.json` at its workspace root.
 
 The launch script can call `main()` from `harmony_agent.cli`. Use `.venv/bin/python` and the local HDC path on macOS or Linux. The chosen `src` goes first on the child process's `PYTHONPATH`.
 
-Open the workbench in a trusted window and confirm the runtime. If more than one workspace folder supplies a file, pick the project first. The choice belongs to the current workspace. Use **Harmony Agent: Select Project Runtime** or the workbench settings menu to change it. A workspace without a project configuration uses the existing settings and PATH discovery. A selected file that becomes invalid or disappears reports an error. Use the same command to return to VS Code settings.
+Open the workbench in a trusted window and confirm the runtime. If more than one workspace folder supplies a file, pick the project first. The choice belongs to the current workspace. Use **Harmony Agent: Select Project Runtime** or the workbench settings menu to change it. A workspace without a project configuration uses VS Code settings and automatic tool detection. A selected file that becomes invalid or disappears reports an error. Use the same command to return to VS Code settings.
 
 The selected runtime supplies the CLI, Copilot MCP, workflow debugger, device preview, network tools, pytest, and the copied Codex MCP configuration. Saving an updated configuration applies it after any active run or capture. Refresh devices after changing HDC. If you already pasted a Codex MCP configuration, copy it again to pick up changes.
 
@@ -84,7 +104,11 @@ The case exploration report shows whether the script reached the starting point 
 
 Select **Start recording** above the phone preview. Touch the phone or click the preview to set this recording's input source. The recorder uses that source until you finish. If phone touch capture is unavailable, record in the preview. Recorded steps appear in **Tests**.
 
-Taps that uniquely match a control are saved by locator. Other supported gestures are saved by screen position. UiTest can provide touch-time control information from API 20. A workflow with both kinds of steps requires runtime `0.1.0a11` or later.
+Each recording starts in **Elements** mode. Switch to **Coordinates** above the preview before recording or while recording. Switching affects future steps only.
+
+If a tap cannot be matched to one element, select **Use coordinates once** to perform and record that tap in the preview. Cancel to skip it. For a touch already made on the phone, this choice only decides whether to save the step. The next tap still uses **Elements**.
+
+UiTest can provide touch-time control information from API 20. A workflow with both kinds of steps requires runtime `0.1.0a11` or later.
 
 To send text, first focus the input field in the phone preview, then type or paste into **Keyboard** and send it. **Recent apps** uses the phone's gesture navigation. Pinch requires a device with multi-finger touch injection.
 
@@ -141,7 +165,7 @@ $env:HARMONY_ARTIFACT_DIR = "$PWD/artifacts"
 python -m pytest -v . --junitxml=results.xml
 ```
 
-Choose **Run test case** on a pytest case to run it against the selected device. With a project runtime selected, install `pytest` into that interpreter. In VS Code settings mode, the workbench uses the active VS Code Python interpreter or `python`. Set `HARMONY_PYTEST_PYTHON` to select an interpreter explicitly in that mode. `HARMONY_AGENT_CLI` and `HARMONY_HDC` accept executable paths. Each run gets its own evidence folder. CLI state is stored there by default. Set `HARMONY_STATE_DIR` to use another location.
+Choose **Run test case** on a pytest case to run it against the selected device. Install `pytest` separately in the interpreter used for the test. With a project runtime selected, use its interpreter. In VS Code settings mode, the workbench uses the active VS Code Python interpreter, falling back to the bundled runtime's interpreter or `python`. Set `HARMONY_PYTEST_PYTHON` to select an interpreter explicitly in that mode. `HARMONY_AGENT_CLI` and `HARMONY_HDC` accept executable paths. Each run gets its own evidence folder. CLI state is stored there by default. Set `HARMONY_STATE_DIR` to use another location.
 
 The report opens in the workbench and can be reopened from the run history. **Test phases** shows collection errors, setup, test execution and teardown, with failure details. The step timeline shows executed controls and assertions with the available saved pages for both passing and failing runs. A teardown failure marks the case failed even when all device assertions passed. Existing cases generated by 0.16.0 are supported.
 
@@ -190,7 +214,7 @@ For a separate conversation in Copilot Chat or the Codex desktop app, run **Harm
 
 ## Develop
 
-Open `extensions/vscode` in desktop VS Code and press F5 to launch the Extension Development Host. The **Harmony Agent: Open Workbench** command uses the CLI set in User Settings or on PATH. Run `npm test` with Node.js 22+ for the offline suite. Install `pytest` in the test interpreter to include the generated case and report tests. Set `HARMONY_TEST_PYTHON` if the interpreter is outside PATH.
+Open `extensions/vscode` in desktop VS Code. To test the bundled runtime from a source checkout, run `node scripts/stageRuntime.js` in that folder before pressing F5 to launch the Extension Development Host. Run `npm test` with Node.js 22+ for the offline suite. Install `pytest` in the test interpreter to include the generated case and report tests. Set `HARMONY_TEST_PYTHON` if the interpreter is outside PATH.
 
 Project code is distributed under [MIT](LICENSE). The bundled button and text-field styles retain their [upstream MIT notice](media/ui/vendor/elements-lite/LICENSE).
 

@@ -6,7 +6,7 @@
 
 项目提供 Python CLI、[VS Code 工作台](extensions/vscode/README.zh-CN.md)、可移植的 Agent Skill 和本地 stdio MCP 适配器，共用基于 Python 标准库的执行核心。工作台支持真机预览、流程录制与回放，以及逐步调试。
 
-**VS Code 工作台 `0.20.34` 是开发预览版。** 混合坐标手势与控件步骤需要 Python 运行时 `0.1.0a11` 或更新版本。[工作台指南](extensions/vscode/README.zh-CN.md)提供 VSIX 的构建和安装方式。已验证环境见[兼容性](docs/compatibility.md)，运行时版本历史见 [CHANGELOG](CHANGELOG.md)。项目默认文档语言为英文。
+**VS Code 工作台 `0.20.36` 是开发预览版。** VSIX 已包含 Harmony Agent 运行时，在受信任的工作区打开工作台即可自动检测本机工具。混合坐标手势与控件步骤需要运行时 `0.1.0a11` 或更新版本。详见[工作台指南](extensions/vscode/README.zh-CN.md)、[兼容性](docs/compatibility.md)和[运行时更新记录](CHANGELOG.md)。项目默认文档语言为英文。
 
 跟着 [VS Code 图文指南](docs/guide/Harmony-Agent-zh-CN.html)录制用例、回放并排查失败原因。在 GitHub 文件页点击 **Download raw file**，用浏览器打开保存的 HTML，即可离线阅读。指南按 8 个主题收录了 20 段 GIF 演示和 25 张截图。点开步骤旁的演示，可以暂停或逐步查看操作。
 
@@ -24,7 +24,9 @@
 
 需要 Python 3.10+、官方 HDC 工具，以及已解锁、已授权调试且可使用 UiTest 的 HarmonyOS 真机或模拟器。目标应用需单独安装。文字输入还需要完成输入法初始化，并使用受支持的可编辑控件。
 
-克隆仓库并创建环境：
+**在 VS Code 里使用**，安装 VSIX 后，在受信任的工作区打开 Harmony Agent。插件可用本机 Python 3.10+ 和官方 HDC 运行内置代码，无需另装 wheel 或执行 pip 安装。运行 **Harmony Agent: 自动检测并配置环境** 可以查看找到的路径。
+
+如需单独使用命令行工具，先克隆仓库并创建环境。
 
 ```sh
 git clone https://github.com/andyandymike/harmony-automation-agent.git

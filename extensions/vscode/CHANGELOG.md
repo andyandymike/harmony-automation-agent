@@ -1,5 +1,18 @@
 # Harmony Agent for VS Code changelog
 
+## 0.20.36
+
+- Start each recording in **Elements** mode. Switch to **Coordinates** before recording or at any point during a recording.
+- If an element cannot be identified, choose whether to use coordinates for that step. The preview waits for confirmation. For a touch already made on the phone, the choice only affects what gets saved.
+- Keep earlier steps and available checks when switching modes. Review mixed recordings before saving or replaying them.
+
+## 0.20.35
+
+- Detect HDC, the Harmony Agent CLI and Python when opening the workbench in a trusted workspace. Save detected paths in user settings when writable. Keep manual overrides and selected project runtimes.
+- Find common DevEco Studio, Homebrew and Python installations on macOS even when launching VS Code from Finder. Ask before using a project's `.venv` CLI and remember the choice only in that workspace.
+- Include the Harmony Agent runtime in the VSIX so the workbench can use local Python 3.10+ without a separate CLI installation. Device access still requires official HDC.
+- Run **Harmony Agent: Detect and Configure Tools** to review paths and see which tools are missing.
+
 ## 0.20.34
 
 - Check the active phone and stop a replay, a pytest task, debugging, exploration or a manual network capture from any tab. A disconnected session stays offline until you reconnect or select another phone.

@@ -15,13 +15,13 @@ function controlTarget(page, command, point) {
     } else {
         const hits = hitsAt(nodes,point);
         const leaf = hits[0];
-        if (!leaf) return {issue:"recordingPickControl"};
+        if (!leaf) return {issue:command === "scroll" ? "recordingScrollControl" : "recordingNoControl"};
         const path = new Set([leaf,...ancestors(nodes,leaf)]);
         const eligible = hits.filter(item=>command === "scroll" ? item.scrollable : item.pressable || item.editable);
         // A tap on a label can target its button, but two overlapping sibling controls are ambiguous.
-        if (eligible.some(item=>!path.has(item))) return {issue:"recordingPickControl"};
+        if (eligible.some(item=>!path.has(item))) return {issue:"recordingOverlap"};
         node = eligible[0];
-        if (!node) return {issue:command === "scroll" ? "recordingScrollControl" : "recordingPickControl"};
+        if (!node) return {issue:command === "scroll" ? "recordingScrollControl" : "recordingNoControl"};
     }
     const locator = suggestLocator(nodes,node);
     const matches = locator ? selectNodes(nodes,locator) : [];
@@ -30,19 +30,25 @@ function controlTarget(page, command, point) {
 }
 
 function phoneControlStep(page, step, control) {
-    if (step.input.kind !== "click" || !control || !page?.complete) return step;
+    const kind = step.input.kind;
+    if (kind === "back") return {step:{command:"back",input:{}}};
+    if (kind === "unsupported") return {step}; // Review flags this as non-replayable.
+    if (kind !== "click") return {step,issue:"recordingGestureOnly"};
+    if (!page || !control) return {step,issue:"recordingMissingTouch"};
+    if (!page.complete) return {step,issue:"recordingIncompleteTree"};
     const {bounds, ...attributes} = control;
     const hits = hitsAt(page.nodes, step.input).filter(node =>
         Object.entries(attributes).every(([field, value]) => node.attributes[field] === value) &&
         (!bounds || Object.entries(bounds).every(([edge, value]) => node.bounds[edge] === value)));
-    if (hits.length !== 1) return step;
+    if (hits.length !== 1) return {step,issue:"recordingPickControl"};
 
-    const {node, locator} = controlTarget(page, "press", step.input);
-    if (!locator || !(locator.id || locator.text || locator.description || locator.hint)) return step;
-    if (node.editable && !locator.id) return step;
+    const {node, locator, issue} = controlTarget(page, "press", step.input);
+    if (issue) return {step,issue};
+    if (!(locator.id || locator.text || locator.description || locator.hint) || (node.editable && !locator.id))
+        return {step,issue:"recordingPickControl"};
     // UiTest can report a label inside the actionable control.
-    if (hits[0] !== node && !ancestors(page.nodes, hits[0]).includes(node)) return step;
-    return {command:"press", input:{target:locator}, label:node.editable ? node.id : node.label};
+    if (hits[0] !== node && !ancestors(page.nodes, hits[0]).includes(node)) return {step,issue:"recordingPickControl"};
+    return {step:{command:"press", input:{target:locator}, label:node.editable ? node.id : node.label}};
 }
 
 function scrollDirection({x,y,toX,toY}) {

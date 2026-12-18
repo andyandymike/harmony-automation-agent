@@ -41,6 +41,13 @@ function liveDeviceMarkup() {
                 <span id="case-pick-instructions"></span>
                 <button type="button" id="case-pick-exit"></button>
             </div>
+            <div id="recording-mode" role="group" aria-labelledby="recording-mode-label" hidden>
+                <span id="recording-mode-label"></span>
+                <div class="recording-options">
+                    <button type="button" id="record-controls-mode" aria-pressed="true"></button>
+                    <button type="button" id="record-coordinates-mode" aria-pressed="false"></button>
+                </div>
+            </div>
             <p id="recording-notice" role="status" hidden></p>
             <div class="preview-actions" id="preview-actions">
                 <button type="button" id="record" hidden><i class="record-start-icon" aria-hidden="true">${icon("record")}</i><i class="record-stop-icon" aria-hidden="true">${icon("stop")}</i><span></span></button>

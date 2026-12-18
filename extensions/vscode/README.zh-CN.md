@@ -8,21 +8,41 @@
 
 ## 安装
 
-使用桌面版 VS Code 1.101 或更新版本，并打开受信任的工作区。连接手机时，在同一台电脑上运行 VS Code、Python 3.10+ 和官方 HDC。扩展版本为 `0.20.34`。混合坐标手势与控件步骤需要运行时 `0.1.0a11` 或更新版本，交互式流程调试至少需要 `0.1.0a10`。
+`0.20.36` 版 VSIX 已内置 Harmony Agent 运行时。只使用工作台时，无需另装 CLI、下载 wheel 或执行 pip 安装。
 
-从源码安装时，克隆[项目仓库](https://github.com/andyandymike/harmony-automation-agent)，安装 Node.js 22+，在 Windows 上从仓库根目录运行以下命令。
+1. 在连接手机的电脑上安装桌面版 VS Code 1.101 或更新版本，以及 Python 3.10+。操作设备还需要 DevEco SDK 或 HarmonyOS 命令行工具提供的官方 HDC。
+2. 在 VS Code 里选择 **扩展 → 从 VSIX 安装…**，打开 `harmony-agent-workbench-0.20.36.vsix`。
+3. 打开受信任的工作区，点击活动栏的 **Harmony Agent**。工作台会自动查找本机工具。Mac 上可以直接从访达启动 VS Code。即使 PATH 里没有相关命令，插件也会检查 DevEco Studio、Homebrew 和 Python 的常见安装位置。
 
-```powershell
-python -m venv .venv
-.venv/Scripts/python.exe -m pip install .
-Set-Location extensions/vscode
+### 查看或更改检测到的路径
+
+在命令面板运行 **Harmony Agent: 自动检测并配置环境**，可以查看当前路径，或在装好工具后重新检测。也可以在工作台右上角选择 **设置 → 自动检测并配置环境**。
+
+| VS Code 用户设置 | 工作台查找的内容 |
+| --- | --- |
+| `harmonyAgent.hdcPath` | 环境变量或常见 SDK 目录中的 HDC 可执行文件。 |
+| `harmonyAgent.cliPath` | 已安装的 `harmony-agent` 可执行文件。使用内置运行时时，这一项留空。 |
+| `harmonyAgent.mcpPythonPath` | CLI 对应的 Python 解释器，或供内置运行时使用的本机 Python 3.10+。 |
+
+工作台会把检测到的路径填入用户设置。如果设置为只读，当前窗口仍可使用检测结果。已选择的项目运行时优先，手动填写的路径也会保留。
+
+如果工作台找不到 HDC，点 **自动检测并配置环境 → 选择 DevEco 或 SDK…**，选中 DevEco Studio 应用、SDK 文件夹或 HDC 文件。插件会从中查找 HDC，无需输入路径。其他手填路径失效时，可点 **打开设置**，清空相应设置后重新检测。
+
+如果工作台在项目的 `.venv` 里找到 CLI，请确认来源可信后再选用。这项选择仅保存在当前工作区，按 Esc 可跳过。使用单独安装的运行时时，混合坐标手势与控件步骤需要 `0.1.0a11` 或更新版本，交互式流程调试至少需要 `0.1.0a10`。
+
+工作台默认跟随 VS Code 的显示语言，也可以将 `harmonyAgent.language` 设为 `en` 或 `zh-CN`。
+
+### 从源码构建 VSIX
+
+需要自行打包时，克隆[项目仓库](https://github.com/andyandymike/harmony-automation-agent)，安装 Node.js 22+，在仓库根目录运行以下命令。
+
+```sh
+cd extensions/vscode
 npm run package
-code --install-extension ./harmony-agent-workbench-0.20.34.vsix
+code --install-extension ./harmony-agent-workbench-0.20.36.vsix
 ```
 
-macOS 和 Linux 上使用 `.venv/bin/python`，并用 `cd extensions/vscode` 进入扩展目录。已有 wheel 和 VSIX 时，在选定的 Python 环境运行 `python -m pip install --no-index --no-deps ./harmony_automation_agent-0.1.0a11-py3-none-any.whl`，再通过 **扩展 → 从 VSIX 安装…** 装入 VSIX。开发或打包扩展时才需要 Node.js。
-
-在 VS Code 用户设置中，将 `harmonyAgent.cliPath` 设为仓库虚拟环境中 CLI 的绝对路径。Windows 用 `.venv/Scripts/harmony-agent.exe`，macOS 和 Linux 用 `.venv/bin/harmony-agent`。HDC 不在 PATH 中时填写 `harmonyAgent.hdcPath`。工作台默认跟随 VS Code 的显示语言，也可以将 `harmonyAgent.language` 设为 `en` 或 `zh-CN`。
+如果终端找不到 `code` 命令，可从扩展菜单安装生成的 VSIX。需要在终端单独使用 CLI 时，参阅[命令行安装说明](https://github.com/andyandymike/harmony-automation-agent/blob/main/docs/installation.md)。
 
 ### 项目运行时
 
@@ -40,7 +60,7 @@ macOS 和 Linux 上使用 `.venv/bin/python`，并用 `cd extensions/vscode` 进
 
 入口脚本可导入并调用 `harmony_agent.cli` 的 `main()`。macOS 或 Linux 上可改用 `.venv/bin/python` 和本机 HDC 的路径。`src` 放在子进程 `PYTHONPATH` 的最前面。
 
-在受信任的工作区打开工作台并确认使用。多根工作区中有多个候选时，先选择项目。选择仅保存在当前工作区。可在工作台设置菜单或命令面板运行 **Harmony Agent: 选择项目运行时** 更换项目。没有配置文件时沿用 VS Code 设置和 PATH 发现。已选文件失效或被删除时，工作台会显示原因。可通过同一命令主动切回 VS Code 设置。
+在受信任的工作区打开工作台并确认使用。多根工作区中有多个候选时，先选择项目。选择仅保存在当前工作区。可在工作台设置菜单或命令面板运行 **Harmony Agent: 选择项目运行时** 更换项目。没有配置文件时，工作台使用 VS Code 设置并自动检测本机工具。已选文件失效或被删除时，工作台会显示原因。可通过同一命令主动切回 VS Code 设置。
 
 CLI、Copilot MCP、流程调试、手机预览、网络工具、pytest 和复制到 Codex 的 MCP 配置共用这套运行时。配置重新保存后会校验，进行中的运行或采集结束后生效。HDC 路径改变后，可刷新设备。已粘贴到 Codex 的 MCP 配置可重新复制以获取改动。
 
@@ -84,7 +104,11 @@ CLI、Copilot MCP、流程调试、手机预览、网络工具、pytest 和复�
 
 在手机画面上方点 **开始录制**，然后直接触屏或点击预览。第一次操作决定本次录制的位置，直到结束录制。真机触屏采集不可用时，可以在预览画面录制。录制步骤会显示在 **测试** 中。
 
-能唯一定位控件的点击按控件保存，其余受支持的手势按屏幕位置保存。UiTest 从 API 20 起可提供触屏时的控件信息。混合两类步骤的流程需要运行时 `0.1.0a11` 或更新版本。
+每次新录制默认使用 **元素定位**。开始前或录制中，都可以在预览上方切换到 **屏幕坐标**。切换只影响之后的操作。
+
+点击预览时，如果无法唯一定位元素，选 **仅这次用坐标** 才会执行并录制本次点击，取消则跳过。直接触摸真机时，操作已经发生，选择只决定是否保存这一步。下一次点击仍按 **元素定位** 录制。
+
+UiTest 从 API 20 起可提供触屏时的控件信息。混合两类步骤的流程需要运行时 `0.1.0a11` 或更新版本。
 
 发送文字时，先点手机画面里的输入框，再打开 **键盘** 输入或粘贴文字并发送。**最近任务**使用手机的手势导航。缩放需要手机支持注入双指触控。
 
@@ -143,7 +167,7 @@ $env:HARMONY_ARTIFACT_DIR = "$PWD/artifacts"
 python -m pytest -v . --junitxml=results.xml
 ```
 
-在用例页点 **运行用例**，pytest 会使用选中的设备。启用项目运行时时，需要在项目指定的解释器中安装 `pytest`。使用 VS Code 设置时，默认使用 Python 扩展的活动解释器或 `python`，也可用 `HARMONY_PYTEST_PYTHON` 指定。`HARMONY_AGENT_CLI`、`HARMONY_HDC` 可指定工具路径。每次运行有独立的证据目录。CLI 状态默认保存在这个目录下，也可通过 `HARMONY_STATE_DIR` 指定位置。
+在用例页点 **运行用例**，pytest 会使用选中的设备。请在运行测试的解释器中另行安装 `pytest`。启用项目运行时时，使用项目指定的解释器。使用 VS Code 设置时，默认使用 Python 扩展的活动解释器，未选定时使用内置运行时找到的解释器或 `python`，也可用 `HARMONY_PYTEST_PYTHON` 指定。`HARMONY_AGENT_CLI`、`HARMONY_HDC` 可指定工具路径。每次运行有独立的证据目录。CLI 状态默认保存在这个目录下，也可通过 `HARMONY_STATE_DIR` 指定位置。
 
 运行结束后在插件内查看报告，或从运行记录重新打开。**查看测试阶段** 显示收集错误以及测试准备、执行、清理的结果和错误详情。步骤时间线显示实际执行的控件动作和断言，可以查看通过与失败时保存的页面。即使设备上的最终断言通过，pytest 清理失败仍会记录为用例失败。0.16.0 生成的用例可直接在此运行。
 
@@ -192,7 +216,7 @@ def harmony_route(project_gateway):
 
 ## 开发
 
-用桌面版 VS Code 打开 `extensions/vscode` 目录，按 F5 启动扩展开发宿主。**Harmony Agent: 打开工作台** 会使用用户设置或 PATH 指定的 CLI。在扩展目录使用 Node.js 22+ 运行 `npm test` 可执行离线测试。若要包含生成用例和报告的测试，请为测试用 Python 安装 `pytest`。解释器不在 PATH 中时可设置 `HARMONY_TEST_PYTHON`。
+用桌面版 VS Code 打开 `extensions/vscode` 目录。要从源码测试内置运行时，先在该目录执行 `node scripts/stageRuntime.js`，再按 F5 启动扩展开发宿主。在扩展目录使用 Node.js 22+ 运行 `npm test` 可执行离线测试。若要包含生成用例和报告的测试，请为测试用 Python 安装 `pytest`。解释器不在 PATH 中时可设置 `HARMONY_TEST_PYTHON`。
 
 项目代码采用 [MIT 许可证](LICENSE)。随包分发的按钮和文本框样式保留[上游 MIT 许可证](media/ui/vendor/elements-lite/LICENSE)。
 

@@ -1,5 +1,6 @@
 {
   "command.selectProjectRuntime": "Select Project Runtime",
+  "command.detectEnvironment": "Detect and Configure Tools",
   "command.aiChat": "Continue in External AI Chat",
   "config.aiProvider": "Model provider for tasks inside the workbench.",
   "config.codexPath": "Optional path to the signed-in Codex CLI executable.",
@@ -16,9 +17,9 @@
   "command.openEvidence": "Open Exported Evidence",
   "command.askAI": "Run a Phone Task with AI",
   "mcp.phoneTools": "Harmony Agent phone tools",
-  "config.cliPath": "Path to the installed harmony-agent executable. Leave blank to use HARMONY_AGENT_CLI or the executable on PATH.",
-  "config.hdcPath": "Optional path to the local HDC executable. Leave blank to let Harmony Agent discover it.",
-  "config.mcpPythonPath": "Python interpreter with harmony-automation-agent installed for the MCP server. Leave blank to use the Python environment of the Workbench CLI.",
+  "config.cliPath": "Open the workbench to detect and save an installed harmony-agent executable. If none is installed, the extension can use its bundled runtime with Python 3.10+.",
+  "config.hdcPath": "Open the workbench to detect and save the HDC executable from your environment or SDK. Set a path here to choose a specific version.",
+  "config.mcpPythonPath": "Python for MCP and debugging. The workbench detects the CLI interpreter or a compatible local Python for the bundled runtime.",
   "config.codexProjectPath": "Local project to open in Codex desktop. Leave blank to use the current local workspace or choose a folder.",
   "config.stateDir": "Absolute directory for shared device sessions and run evidence. Leave empty for VS Code’s per-workspace storage. Reload after changing.",
   "config.language": "Workbench language. Auto follows the VS Code display language."

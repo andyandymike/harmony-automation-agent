@@ -58,7 +58,12 @@ function pythonPath(runtime, ...extra) {
 }
 
 function projectHdc(bench) {
-    return bench.projectRuntime?.configuration?.hdc || bench.config.get("hdcPath");
+    return bench.projectRuntime?.configuration?.hdc || toolPath(bench, "hdcPath");
+}
+
+function toolPath(bench, key) {
+    const tools = bench.projectRuntime?.tools;
+    return tools ? tools.value(key) : bench.config.get(key);
 }
 
 class ProjectRuntime {
@@ -85,7 +90,11 @@ class ProjectRuntime {
         if (this.vscode.workspace.isTrusted === false) throw new Error(this.words(
             "Trust this workspace in VS Code before using a project runtime.", "请先在 VS Code 中信任此工作区。"));
         if (this.current.error) throw new Error(this.current.error);
-        return this.current.runtime;
+        return this.current.runtime || this.portable;
+    }
+
+    get portable() {
+        return this.current === settings && !this.tools?.value("cliPath") ? this.tools?.portable : undefined;
     }
 
     onDidChange(handler) {
@@ -191,7 +200,7 @@ class ProjectRuntime {
         return true;
     }
 
-    async ready(offer = false, recheck = false) {
+    async ready(offer = false, recheck = false, rescan = false) {
         if (!this.loading || (recheck && !this.inUse())) this.refresh();
         let loading;
         do { loading = this.loading; await loading; } while (loading !== this.loading);
@@ -204,6 +213,8 @@ class ProjectRuntime {
             }
         }
         this.apply();
+        if (this.current === settings && this.tools && !this.inUse())
+            await this.tools.ensure(offer, rescan);
     }
 
     choose(force = true) {
@@ -268,6 +279,7 @@ class ProjectRuntime {
     verifyPython(runtime) {
         if (this.vscode.workspace.isTrusted === false) return Promise.reject(new Error(this.words(
             "Trust this workspace in VS Code before using its Python interpreter.", "请先在 VS Code 中信任此工作区，再使用项目的 Python。")));
+        if (this.portable === runtime) return Promise.resolve(); // Already probed when selecting a system Python.
         if (!this.probes.has(runtime)) this.probes.set(runtime, this.checkPython(runtime).catch(error => {
             this.probes.delete(runtime);
             throw error;
@@ -291,4 +303,4 @@ class ProjectRuntime {
     }
 }
 
-module.exports = { ProjectRuntime, projectHdc, pythonPath };
+module.exports = { ProjectRuntime, projectHdc, pythonPath, toolPath };

@@ -6,7 +6,7 @@ An open-source toolkit for observing, operating, and verifying HarmonyOS apps th
 
 The project provides a Python CLI, a [VS Code workbench](extensions/vscode/README.md), a portable Agent Skill, and a local stdio MCP adapter. They share a model-free runtime built on the Python standard library. The workbench supports live device preview, workflow recording and replay, and step-by-step debugging.
 
-**VS Code workbench `0.20.34` is a development preview.** Workflows combining gestures and control steps use Python runtime `0.1.0a11` or later. Build or install the VSIX with the [workbench guide](extensions/vscode/README.md). See [compatibility](docs/compatibility.md) for tested environments and the [changelog](CHANGELOG.md) for runtime history.
+**VS Code workbench `0.20.36` is a development preview.** The VSIX includes the Harmony Agent runtime and detects local tools when you open the workbench in a trusted workspace. Workflows combining gestures and control steps use runtime `0.1.0a11` or later. See the [workbench guide](extensions/vscode/README.md), [tested environments](docs/compatibility.md) and [runtime changelog](CHANGELOG.md).
 
 Follow the [illustrated VS Code guide](docs/guide/Harmony-Agent-en.html) to record a test, replay it and investigate a failure. On GitHub, select **Download raw file** and open the saved HTML in a browser. The offline guide covers 8 topics with 20 GIF walkthroughs and 25 screenshots. Play a demo next to the instructions, pause it or step through each action.
 
@@ -24,7 +24,9 @@ Follow the [illustrated VS Code guide](docs/guide/Harmony-Agent-en.html) to reco
 
 You need Python 3.10+, official HDC tools, and an unlocked HarmonyOS device or emulator with debugging authorized and UiTest available. Install the target app separately. Text input also requires a configured input method and a supported editable control.
 
-Clone the repository and create an environment:
+**Using VS Code?** Install the VSIX and open Harmony Agent in a trusted workspace. It can use the bundled runtime with local Python 3.10+ and official HDC, without a separate wheel or pip install. Run **Harmony Agent: Detect and Configure Tools** to check which paths were found.
+
+For a standalone CLI, clone the repository and create an environment.
 
 ```sh
 git clone https://github.com/andyandymike/harmony-automation-agent.git

@@ -301,6 +301,7 @@ function topBar() {
             ${h(previewHidden ? t.stationShowPreview : t.stationHidePreview)}</button>
         <details class="station-settings"><summary class="station-tool" title="${h(t.stationSettings)}" aria-label="${h(t.stationSettings)}">
         ${artIcon("settings")}</summary><div class="station-menu">
+        ${button(t.detectEnvironment, "detectEnvironment")}
         ${button(t.selectProjectRuntime + (model.runtimeName ? " · " + model.runtimeName : ""), "projectRuntime")}
         ${button(t.stationAiSettings, "aiSettings")}${button(t.loadSettings, "settings")}${deviceActions}</div></details></div></div>
         ${stationActivity(model,word)}`;
@@ -359,8 +360,12 @@ function recordableControls() {
 function recordingDimensions(draft) {
     if (draft.originAI || draft.location==="ai") return h(t.stationTask + " · " + t.recordFormatControls);
     const location = ({phone:t.recordLocationPhone,preview:t.recordLocationPreview,auto:t.recordWaiting})[draft.location];
-    if (draft.automatic) return h(location);
-    const format = draft.stepFormat === "controls" ? t.recordFormatControls : t.recordFormatCoordinates;
+    let format = draft.stepFormat === "controls" ? t.recordFormatControls : t.recordFormatCoordinates;
+    if (!model.recording && draft.steps.length) {
+        const coordinates = draft.steps.filter(step => step.command === "deviceGesture").length;
+        format = !coordinates ? t.recordFormatControls : coordinates === draft.steps.length ? t.recordFormatCoordinates :
+            t.recordFormatControls + " + " + t.recordFormatCoordinates;
+    }
     return h(location + " · " + format);
 }
 

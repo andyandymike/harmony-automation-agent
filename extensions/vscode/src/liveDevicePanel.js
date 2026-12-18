@@ -52,7 +52,7 @@ class LiveDevicePanel {
             device: this.device, devices: state.devices, connected, picking, casePicking, tool: state.tool, busy: Boolean(state.busy),
             caseEditing: Boolean(state.caseReview), caseExploration, focusPreview: Boolean(this.focusPreview),
             recording: Boolean(state.recording), draftLocation: state.draft?.location, draftFormat: state.draft?.stepFormat,
-            draftAutomatic: Boolean(state.draft?.automatic), phoneRecordingUnavailable: Boolean(state.draft?.phoneUnavailable),
+            phoneRecordingUnavailable: Boolean(state.draft?.phoneUnavailable),
             steps: state.draft?.steps.length, language, text,
             aiProvider: this.workbench.aiProvider, task: this.workbench.phoneTaskFor?.(state.device) ??
                 (state.aiResults.phone?.key === state.device ? state.aiResults.phone : undefined),
@@ -261,7 +261,8 @@ class LiveDevicePanel {
                 error = this.workbench.errorMessage(failure);
             }
         }
-        if (!this.stopped) void this.panel.webview.postMessage({ type: "gestureResult", epoch: message.epoch, error });
+        if (!this.stopped) void this.panel.webview.postMessage({ type: "gestureResult", epoch: message.epoch,
+            ...(error?.cancelled ? {cancelled:true} : {error}) });
     }
 
     async stop() {
