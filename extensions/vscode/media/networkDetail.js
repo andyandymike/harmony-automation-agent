@@ -1,6 +1,7 @@
 import {html, requestHost, fieldNames, fieldText, highlight, ruleDifferences, exchangeDifferences, isTransportChange} from "./networkInspector.js";
 import {tabList, tabPanels} from "./ui/tabs.js";
 import {actionButton} from "./ui/controls.js";
+import {resultModelMarkup} from "./copilotModel.js";
 import {itemMenuTrigger} from "./ui/itemActions.js";
 import {jsonFields, headerFields, queryFields, fieldBrowser} from "./networkFieldActions.js";
 
@@ -140,6 +141,7 @@ export function detailView(record, records, detail, hit, w, lang, matchedRule, {
         ${itemMenuTrigger(w("Request actions","请求操作"),false)}
         <div data-item-menu hidden>${actionButton(w("Explain this request with AI","用 AI 解释这条请求"),{quiet:true,disabled:busy,attrs:{"data-type":"explainExchange","data-id":record.id}})}</div></div></header>
         ${ai?.key === record.id ? `<section class="inline-ai"><strong>${w("AI explanation","AI 解释")}</strong>
+            ${resultModelMarkup(ai)}
             ${["running","stopping"].includes(ai.status) ? `<p role="status">${w("Reviewing this request…","正在分析这条请求…")}</p>
                 ${actionButton(w("Stop","停止"),{disabled:ai.status==="stopping",attrs:{"data-type":"cancelAI"}})}` : ""}
             ${ai.status==="cancelled" ? `<p>${w("Stopped","已停止")}</p>` : ""}

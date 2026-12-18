@@ -120,7 +120,10 @@ body {
     border: 1px solid var(--line); border-radius: 5px; box-shadow: 0 4px 16px #0002;
 }
 .station-device-actions { display: grid; gap: 2px; padding-top: 3px; border-top: 1px solid var(--line); }
-#station-header .station-menu .button { border: none; justify-content: flex-start; padding: 5px 11px; text-align: start; background: transparent; color: var(--ink); }
+#station-header .station-menu .button {
+    border: none; justify-content: flex-start; padding: 5px 11px; text-align: start;
+    background: transparent; color: var(--ink); white-space: normal; overflow-wrap: anywhere;
+}
 #station-header .station-menu .button:not(:disabled):hover { background: var(--hover); }
 #station-feedback {
     max-width: 1540px; margin: 0 auto; padding: 9px var(--station-pad); border-top: 1px solid var(--line);
@@ -137,11 +140,24 @@ body {
 #live-device { min-width: 0; overflow: auto; scrollbar-width: thin; border-inline-end: 1px solid var(--line); }
 #tool-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 #tool-navigation {
-    display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; min-width: 0;
     padding-inline: max(var(--station-pad), calc((100% - 1780px) / 2 + var(--station-pad)));
     border-bottom: 1px solid var(--line); background: var(--instrument-panel);
 }
 #tool-navigation .station-tabs { min-width: 0; max-width: 100%; flex: 1 1 auto; }
+#station-copilot-model {
+    margin-inline-start: auto; max-width: min(100%, 330px); min-width: 0; font-size: 12px;
+    border-color: var(--line); min-height: 28px; margin-block: 4px; padding-inline: 9px 11px;
+}
+#station-copilot-model span { color: var(--muted); }
+#station-copilot-model strong { font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#station-copilot-model:enabled::after {
+    content: ""; width: 5px; height: 5px; border: solid currentColor; border-width: 0 1px 1px 0;
+    transform: translateY(-1px) rotate(45deg); margin-inline-start: 2px; flex: none;
+}
+#station-copilot-model:focus-visible { outline: 2px solid var(--vscode-focusBorder, var(--accent)); outline-offset: 1px; }
+#station-copilot-model:disabled { cursor: default; border-color: transparent; }
+.ai-result-model { display: block; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; margin-block-start: 6px; }
 .station-overview { flex: none; margin-inline: auto 6px; gap: 5px; font-size: 12px; white-space: nowrap; }
 .station-overview .station-icon { width: 15px; height: 15px; color: var(--muted); }
 .station-overview:focus-visible { outline: 2px solid var(--vscode-focusBorder, var(--accent)); outline-offset: -2px; }

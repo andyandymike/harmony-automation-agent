@@ -162,8 +162,13 @@ async function diagnoseCase({run,failure,agent,baseline,prepare,readRequests,rea
         if (!summary || !next) throw new Error(w("The model did not return a finding and next action.","模型没有返回明确的发现和下一步。"));
     } catch (error) {
         signal?.throwIfAborted();
+        if (error.code === "COPILOT_CANCELLED") throw error;
         const supported = options.filter(option=>option.supported);
-        if (supported.length===1) return savedEvidenceProposal(supported[0],w);
+        if (supported.length===1) {
+            const proposal = savedEvidenceProposal(supported[0],w);
+            if (error.code === "COPILOT_MISSING") proposal.summary = error.message+"\n"+proposal.summary;
+            return proposal;
+        }
         throw error;
     }
     let recommendation = actions.has(answer.recommendation) ? answer.recommendation : "insufficientEvidence";

@@ -400,7 +400,7 @@ class ExplorationController {
             // Acquire the model only when the exploration actually needs a decision.
             let provider;
             const ask = async (prompt, signal) => {
-                provider ??= bench.modelAsk(controller.signal);
+                provider ??= bench.modelAsk(signal || controller.signal);
                 return (await provider)(prompt, signal);
             };
             await runExploration({ report, agent:this.deviceAgent(report), ask, signal:controller.signal,

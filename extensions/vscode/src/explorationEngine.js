@@ -524,7 +524,7 @@ async function runExploration({ report, agent, ask, signal, onUpdate = async () 
         if (!(error instanceof ExplorationStop) && combined.aborted) {
             try { guard(); } catch (aborted) { outcome = aborted; }
         }
-        report.status = outcome.status || "blocked";
+        report.status = outcome.code === "COPILOT_CANCELLED" ? "paused" : outcome.status || "blocked";
         report.reason = outcome.message || String(outcome);
         if (report.status === "blocked" && report.findings.at(-1)?.kind !== "blocked") {
             finding({ kind: "blocked", title: report.reason, stepId: report.steps.at(-1)?.id });

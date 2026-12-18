@@ -2,6 +2,7 @@ import { vscode } from "./bridge.js";
 import { pytestWorkflow } from "./pytestCase.js";
 import { recordingWorkspace, deviceConnection } from "./recordingWorkspace.js";
 import { stationActivity, replacementTarget } from "./stationActivity.js";
+import { copilotModelButton, resultModelMarkup } from "./copilotModel.js";
 import { recordedStepPreview } from "./stepPreview.js";
 import { caseBddView, caseStepLabel, caseLibraryView, casePendingNotice, caseRunHistory, caseRunStatus, caseRunTime, caseHistoryEntries, isCaseRun } from "./caseLibrary.js";
 import { caseReviewView, caseStepActions, caseFeedbackView, caseEditorClick, caseEditorInput, caseEditorSubmit, openCaseEditor,
@@ -303,7 +304,8 @@ function topBar() {
         ${artIcon("settings")}</summary><div class="station-menu">
         ${button(t.detectEnvironment, "detectEnvironment")}
         ${button(t.selectProjectRuntime + (model.runtimeName ? " · " + model.runtimeName : ""), "projectRuntime")}
-        ${button(t.stationAiSettings, "aiSettings")}${button(t.loadSettings, "settings")}${deviceActions}</div></details></div></div>
+        ${button(t.stationAiSettings, "aiSettings")}${copilotModelButton(model,t,true)}
+        ${button(t.loadSettings, "settings")}${deviceActions}</div></details></div></div>
         ${stationActivity(model,word)}`;
 }
 
@@ -457,7 +459,8 @@ function aiOutput(result,key,{reportLinks=true}={}) {
                 {attrs:{"data-index":receipt.index,"data-phase":receipt.phase}});
         return "";
     };
-    return `${aiWorking(result) ? `<p role="status">${h(result.status === "stopping" ? t.taskStopping : waiting || result.steps.at(-1) || t.taskThinking)}</p>` : ""}
+    return `${resultModelMarkup(result)}
+        ${aiWorking(result) ? `<p role="status">${h(result.status === "stopping" ? t.taskStopping : waiting || result.steps.at(-1) || t.taskThinking)}</p>` : ""}
         ${result?.status === "cancelled" ? `<p>${h(t.taskCancelled)}</p>` : ""}
         ${result?.answer ? `<p class="ai-answer" role="status">${h(result.answer)}</p>` : ""}
         ${reads.length ? `<details id="diagnosis-evidence-${h(key)}"><summary>${h(t.aiEvidenceRead)} · ${reads.length}</summary>
@@ -966,7 +969,7 @@ function render() {
     const overview = selected === "recordings" ? `<button type="button" class="station-link station-overview" data-type="testRunOverview"
         title="${word("Open an overview of all runs in a new editor tab","在新标签页查看全部测试运行")}">
         ${artIcon("overview")}${word("Run overview","运行总览")}</button>` : "";
-    const navigation = tabs + overview;
+    const navigation = tabs + copilotModelButton(model,t) + overview;
     if (navigation !== navigationSignature) {
         const scroll = toolNav.firstElementChild?.scrollLeft || 0;
         toolNav.innerHTML = navigation;
@@ -1356,6 +1359,7 @@ function handleClick(event) {
         return;
     }
     if (!type) return;
+    if (type === "selectCopilotModel") return vscode.postMessage({type});
     vscode.postMessage({
         type, view, command, direction, id, phase, index: index === undefined ? undefined : Number(index),
         fromRun: fromRun === "true",

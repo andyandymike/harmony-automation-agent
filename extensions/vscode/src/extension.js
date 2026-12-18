@@ -20,7 +20,7 @@ const { askAI } = require("./aiHandoff");
 const { runPhoneTask, explainRun } = require("./aiTasks");
 const { localRequests, explainExchange } = require("./aiEvidence");
 const { askCodex } = require("./codexTask");
-const { createCopilotAsk } = require("./copilotTask");
+const { createCopilotAsk, selectCopilotModel } = require("./copilotTask");
 const { suggestRecordingCheck } = require("./recordingCheck");
 const { ExplorationController } = require("./explorationController");
 const { ElementsController } = require("./elementsController");
@@ -53,7 +53,7 @@ const containsPath = (parent, file) => {
     const relative = path.relative(parent,file);
     return relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative);
 };
-const providerSetupErrors = new Set(["COPILOT_UNSUPPORTED", "COPILOT_UNAVAILABLE", "COPILOT_DENIED", "CODEX_NOT_FOUND", "CODEX_VERSION"]);
+const providerSetupErrors = new Set(["COPILOT_UNSUPPORTED", "COPILOT_UNAVAILABLE", "COPILOT_DENIED", "COPILOT_MISSING", "CODEX_NOT_FOUND", "CODEX_VERSION"]);
 const recordingViews = new Set(["recordings", "workflow", "run", "history"]);
 const toolMessages = new Map([
     ["openRecordingWorkspace", "recordings"], ["inspect", "inspect"], ["inspectDevice", "inspect"], ["networkOpen", "network"],
@@ -298,6 +298,8 @@ class Workbench {
                 this.cancelAI();
             } else if (message.type === "aiProvider") {
                 await this.setAIProvider(message.provider);
+            } else if (message.type === "selectCopilotModel") {
+                await this.chooseCopilotModel();
             } else if (message.type === "projectRuntime") {
                 await this.chooseProjectRuntime();
             } else if (message.type === "detectEnvironment") {
@@ -416,7 +418,7 @@ class Workbench {
     }
 
     async setAIProvider(provider) {
-        if (this.aiJob || !["codex", "copilot"].includes(provider)) return;
+        if (this.state.busy || this.caseAuthoring.candidate?.organizationJob || !["codex", "copilot"].includes(provider)) return;
         try {
             await this.config.update("aiProvider", provider, vscode.ConfigurationTarget.Global);
         } catch (error) {
@@ -427,12 +429,66 @@ class Workbench {
 
     get aiProvider() { return this.config.get("aiProvider", "copilot"); }
 
+    get copilotModelId() {
+        const value = this.sessionModelId || this.config.get("copilotModel","");
+        return typeof value === "string" ? value.trim() : "";
+    }
+
+    get copilotModel() {
+        const id = this.copilotModelId;
+        return this.copilotLabel?.id === id ? this.copilotLabel.name : id;
+    }
+
+    get activeCopilotModel() {
+        const active = this.copilotRequest;
+        return active?.owner && (active.owner === this.actionController || active.owner === this.caseAuthoring.candidate?.organizationJob)
+            ? active.name : undefined;
+    }
+
+    copilotOptions(signal) {
+        const modelId = this.copilotModelId, provider = this.aiProvider;
+        return {signal,language:this.language,modelId,remember:async model => {
+            if (modelId !== this.copilotModelId || provider !== this.aiProvider) throw new Error(this.text.copilotSelectionChanged);
+            this.copilotLabel = {id:model.id,name:model.name || model.id};
+            if (model.id === modelId && !this.sessionModelId) return;
+            try {
+                await this.config.update("copilotModel",model.id,vscode.ConfigurationTarget.Global);
+                this.sessionModelId = undefined;
+            } catch {
+                this.sessionModelId = model.id;
+                void vscode.window.showWarningMessage(this.text.copilotWindowOnly);
+            }
+        }};
+    }
+
+    async chooseCopilotModel() {
+        if (this.state.busy || this.caseAuthoring.candidate?.organizationJob) {
+            void vscode.window.showInformationMessage(this.text.copilotWait);
+            return;
+        }
+        await this.perform(async () => {
+            const {signal} = this.actionController;
+            try {
+                await selectCopilotModel(vscode, {...this.copilotOptions(signal),
+                    interactive:true,inactive:this.aiProvider !== "copilot"});
+            } catch (error) {
+                if (!signal.aborted) void vscode.window.showErrorMessage(error.message);
+            }
+        },{runtime:false});
+    }
+
     async modelAsk(signal, onRetry) {
         if (this.aiProvider === "codex") {
             return (prompt, roundSignal) => askCodex({ prompt, signal: roundSignal ? AbortSignal.any([signal, roundSignal]) : signal,
                 executable:this.config.get("codexPath"), onRetry });
         }
-        return createCopilotAsk(vscode, {signal, language:this.language});
+        const owner = this.actionController || this.caseAuthoring.candidate?.organizationJob;
+        const ask = await createCopilotAsk(vscode,this.copilotOptions(signal));
+        signal.throwIfAborted();
+        this.copilotLabel = {id:ask.modelId,name:ask.modelName};
+        this.copilotRequest = {owner,name:ask.modelName};
+        this.publish();
+        return ask;
     }
 
     async readRepairObservation(device, signal) {
@@ -503,6 +559,7 @@ class Workbench {
                 const ask = async prompt => {
                     requestModel ??= await this.modelAsk(signal, () => { result.waitingForModel = "retry"; this.publish(); });
                     signal.throwIfAborted();
+                    if (requestModel.modelName) result.modelName = requestModel.modelName;
                     result.waitingForModel = true;
                     this.publish();
                     try {
@@ -536,6 +593,7 @@ class Workbench {
                             readLive:useLive ? ()=>this.readRepairObservation(device,signal) : undefined,
                             prepare:input=>this.caseRepair.prepare(input)});
                         const {summary,proposed,...details} = diagnosis;
+                        if (diagnosis.fromSavedEvidence) delete result.modelName;
                         Object.assign(result,{answer:summary,...details});
                         await this.caseRepair.propose(proposed);
                     } else await explainRun({...options,run,goal:goal || this.text.aiReportTask});
@@ -549,10 +607,11 @@ class Workbench {
                 }
                 if (result.status === "running") result.status = "done";
             } catch (error) {
-                result.status = signal.aborted ? "cancelled" : "error";
-                if (!signal.aborted) {
+                result.status = signal.aborted || error.code === "COPILOT_CANCELLED" ? "cancelled" : "error";
+                if (result.status === "error") {
                     if (providerSetupErrors.has(error.code)) {
                         result.providerSetup = true;
+                        if (error.code === "COPILOT_MISSING") result.modelMissing = true;
                         result.answer = this.text[error.code] || error.message;
                     } else {
                         result.answer = this.errorMessage(error);
@@ -607,6 +666,7 @@ class Workbench {
         const active = this.state.run;
         void this.panel.webview.postMessage({
             state: {...this.state,...report,testView:report.repairInProgress ? "run" : this.recordingView, runtimeName: this.projectRuntime.current.name,
+                aiProvider:this.aiProvider, copilotModel:this.copilotModel, activeCopilotModel:this.activeCopilotModel,
                 runtimeError: this.projectRuntime.current.error,
                 failureReview: reviewCaseFailure(report.run),
                 activeRun: active?.entry?.status === "running" ? {
@@ -2048,6 +2108,7 @@ function activate(context) {
     context.subscriptions.push(
         vscode.commands.registerCommand("harmonyAgent.selectProjectRuntime", () => workbench.chooseProjectRuntime()),
         vscode.commands.registerCommand("harmonyAgent.detectEnvironment", () => workbench.detectEnvironment()),
+        vscode.commands.registerCommand("harmonyAgent.selectCopilotModel", () => workbench.chooseCopilotModel()),
         ...[...workspaceTools].map(([tab,tool]) =>
             vscode.commands.registerCommand(tool.command, () => workbench.openTool(tab))),
         vscode.commands.registerCommand("harmonyAgent.openLiveDevice", () => workbench.openLiveDevice()),
@@ -2062,7 +2123,9 @@ function activate(context) {
             catch (error) { void vscode.window.showErrorMessage(workbench.errorMessage(error)); }
         }),
         vscode.workspace.onDidChangeConfiguration(event => {
-            if (event.affectsConfiguration("harmonyAgent.language") || event.affectsConfiguration("harmonyAgent.aiProvider")) workbench.publish();
+            const modelChanged = event.affectsConfiguration("harmonyAgent.copilotModel");
+            if (modelChanged) workbench.sessionModelId = undefined;
+            if (modelChanged || event.affectsConfiguration("harmonyAgent.language") || event.affectsConfiguration("harmonyAgent.aiProvider")) workbench.publish();
             if (event.affectsConfiguration("harmonyAgent.language")) {
                 launcher.tooltip = workbench.text.openWorkbench;
                 void workbench.projectRuntime.refresh();

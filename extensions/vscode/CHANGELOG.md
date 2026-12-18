@@ -1,5 +1,11 @@
 # Harmony Agent for VS Code changelog
 
+## 0.20.37
+
+- Select a GitHub Copilot model in AI exploration, in workbench settings or with the **Harmony Agent: Select Copilot Model** command. The list comes from VS Code when you open the picker.
+- Choose on first use if several models are available. The workbench remembers your choice on this machine and asks you to select again if that model becomes unavailable.
+- See the active model during Copilot tasks and on phone task results, recording suggestions and AI explanations.
+
 ## 0.20.36
 
 - Start each recording in **Elements** mode. Switch to **Coordinates** before recording or at any point during a recording.

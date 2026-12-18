@@ -294,6 +294,14 @@ test("AI proposes one observed target, a failed trial stays unapplied, and a pas
     const backup = await diagnoseCase({...input,ask:async()=>{throw new Error("model unavailable");}});
     assert.equal(backup.fromSavedEvidence,true);
     assert.equal(backup.proposed.proposed.id,"submit-new");
+    const missing = await diagnoseCase({...input,ask:async()=>{
+        throw Object.assign(new Error("Please choose another model"),{code:"COPILOT_MISSING"});
+    }});
+    assert.equal(missing.fromSavedEvidence,true);
+    assert.match(missing.summary,/choose another model/);
+    await assert.rejects(diagnoseCase({...input,ask:async()=>{
+        throw Object.assign(new Error("Cancelled"),{code:"COPILOT_CANCELLED"});
+    }}),{code:"COPILOT_CANCELLED"});
     const analysis = await diagnoseCase({...input,
         ask:async prompt=>{
             requested++;

@@ -47,6 +47,17 @@ function chooser(labels = []) {
 }
 const label = node => node.input?.target?.id;
 
+test("dismissing the initial Copilot model picker pauses exploration without logging a blocked finding",async()=>{
+    const report=make(),agent=device({home:()=>[button("settings")]},assert.fail);
+    await runExploration({report,agent,ask:async()=>{
+        throw Object.assign(new Error("Selection cancelled"),{code:"COPILOT_CANCELLED"});
+    }});
+    assert.equal(report.status,"paused");
+    assert.equal(report.inputs,0);
+    assert.ok(!report.findings.some(f=>f.kind==="blocked"));
+    assert.equal(agent.calls.at(-1)[0],"detach");
+});
+
 test("free exploration revisits known navigation to finish another frontier, without duplicating page identities", async () => {
     let tick = 0;
     const fixture = device({

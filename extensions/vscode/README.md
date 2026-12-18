@@ -8,10 +8,10 @@ Follow the [illustrated guide](https://github.com/andyandymike/harmony-automatio
 
 ## Install
 
-The `0.20.36` VSIX includes the Harmony Agent runtime. You can use the workbench without installing a separate CLI, wheel or pip package.
+The `0.20.37` VSIX includes the Harmony Agent runtime. You can use the workbench without installing a separate CLI, wheel or pip package.
 
 1. Install desktop VS Code 1.101 or later and Python 3.10+ on the computer that connects to your phone. For device access, install official HDC through the DevEco SDK or HarmonyOS Command Line Tools.
-2. In VS Code, choose **Extensions → Install from VSIX…** and select `harmony-agent-workbench-0.20.36.vsix`.
+2. In VS Code, choose **Extensions → Install from VSIX…** and select `harmony-agent-workbench-0.20.37.vsix`.
 3. Open a trusted workspace and click **Harmony Agent** in the Activity Bar. The workbench checks for installed tools. On a Mac, you can launch VS Code from Finder. Discovery checks common DevEco Studio, Homebrew and Python locations even when those tools are absent from PATH.
 
 ### Check or change detected paths
@@ -39,7 +39,7 @@ For a local build, clone the [project repository](https://github.com/andyandymik
 ```sh
 cd extensions/vscode
 npm run package
-code --install-extension ./harmony-agent-workbench-0.20.36.vsix
+code --install-extension ./harmony-agent-workbench-0.20.37.vsix
 ```
 
 If the `code` command is unavailable, install the generated VSIX from the Extensions menu. For a separate CLI to run from your terminal, follow the [standalone installation guide](https://github.com/andyandymike/harmony-automation-agent/blob/main/docs/installation.md).
@@ -202,6 +202,10 @@ Open the workbench’s **Settings** menu and choose **AI provider settings**. Th
 
 - **GitHub Copilot** is the default provider for AI commands. Sign in with your Copilot account. If VS Code prompts for model access, allow Harmony Agent to use the model.
 - **Codex** requires the local Codex CLI 0.146.0 or later. Run `codex login` if needed, select `codex` in the setting, and set `harmonyAgent.codexPath` if the executable is outside PATH.
+
+With Copilot selected, open **AI exploration** and click **Copilot · Select model**, or choose **Settings → Select Copilot model**. You can also run **Harmony Agent: Select Copilot Model** from the Command Palette. Search by name or ID and select a model. The picker sets the model for the workbench's built-in tasks. External Copilot Chat has its own selection.
+
+If you haven't chosen a model, the first task uses the only available model or asks you to choose from the list. Your choice is saved as `harmonyAgent.copilotModel` on this computer. If settings are read-only, the choice lasts for the current window. If your chosen model becomes unavailable, reopen the picker to choose another one. The workbench shows the model name during the task.
 
 The selected provider receives the goal and relevant page controls or run evidence when you request AI assistance.
 

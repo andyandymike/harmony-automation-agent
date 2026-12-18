@@ -779,8 +779,11 @@ class CaseAuthoring {
             c.organization = {ready:true};
             c.revision++;
         } catch (error) {
-            if (!job.signal.aborted) c.organization = {error:error.code && b.text[error.code] || this.words(
-                "AI could not organize the steps. Check the provider or try again.","AI 整理未完成，可检查 AI 提供方或重试。")};
+            if (!job.signal.aborted) {
+                const detail = /^COPILOT_/.test(error.code) ? error.message : error.code && b.text[error.code];
+                c.organization = {error:detail || this.words("AI could not organize the steps. Check the provider or try again.",
+                    "AI 整理未完成，可检查 AI 提供方或重试。")};
+            }
         } finally {
             if (this.candidate === c && c.organizationJob === job) {
                 c.organizationJob = undefined;

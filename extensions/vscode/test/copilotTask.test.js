@@ -2,7 +2,7 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { createCopilotAsk } = require("../src/copilotTask");
+const { createCopilotAsk, selectCopilotModel } = require("../src/copilotTask");
 
 function host(selectChatModels) {
     return {
@@ -41,6 +41,77 @@ test("missing models, refusal and a provider error during streaming have actiona
         return { text: (async function* () { yield "partial"; throw Object.assign(new Error(), { code: "NoPermissions" }); })() };
     } }]), { language: "en" });
     await assert.rejects(ask("summarize"), /model access/);
+});
+
+test("first use chooses among live models by ID, remembers the choice and keeps it for later turns",async () => {
+    const sent=[],saved=[],filters=[];
+    const models=["id-a","id-b"].map(id=>({name:"Example",id,async sendRequest(){
+        sent.push(id);
+        return {text:["ok"]};
+    }}));
+    const vscode=host(async filter=>{filters.push(filter);return models;});
+    let picks=0;
+    vscode.window={showQuickPick:async (items,options)=>{
+        picks++;
+        assert.equal(options.title,"选择 Copilot 模型");
+        assert.equal(options.matchOnDescription,true);
+        assert.deepEqual(items.map(i=>i.description),["id-a","id-b"]);
+        return items[1];
+    }};
+    const ask=await createCopilotAsk(vscode,{language:"zh-CN",remember:model=>saved.push(model.id)});
+    assert.deepEqual(saved,["id-b"]);
+    assert.equal(ask.modelId,"id-b");
+    assert.equal(ask.modelName,"Example");
+    await ask("one");
+    await ask("two");
+    const next=await createCopilotAsk(vscode,{language:"en",modelId:"id-b"});
+    await next("three");
+    assert.equal(picks,1);
+    assert.deepEqual(sent,["id-b","id-b","id-b"]);
+    assert.deepEqual(filters,[{vendor:"copilot"},{vendor:"copilot",id:"id-b"}]);
+});
+
+test("a missing or denied ID never switches to a different Copilot model",async()=>{
+    const options={language:"zh",modelId:"retired"};
+    for (const list of [[],[{id:"other",sendRequest:assert.fail}]]) {
+        await assert.rejects(createCopilotAsk(host(async()=>list),options),{code:"COPILOT_MISSING",message:/重新选择/});
+    }
+    await assert.rejects(createCopilotAsk(host(async()=>{throw Object.assign(new Error(),{code:"NoPermissions"});}),options),
+        {code:"COPILOT_DENIED"});
+});
+
+test("the explicit picker shows current selection, refreshes on demand and preserves it on dismissal",async()=>{
+    const models=[{name:"Alpha",id:"a"}];
+    const vscode=host(async filter=>{assert.deepEqual(filter,{vendor:"copilot"});return models;});
+    const sizes=[];
+    vscode.window={showQuickPick:async(items,options)=>{
+        sizes.push(items.length);
+        if (items.length === 1) assert.match(items[0].description,/Current/);
+        assert.match(options.placeHolder,/Codex/);
+    }};
+    const options={language:"en",interactive:true,inactive:true,modelId:"a",remember:assert.fail};
+    assert.equal(await selectCopilotModel(vscode,options),undefined);
+    models.push({id:"b",name:"Beta"});
+    assert.equal(await selectCopilotModel(vscode,options),undefined);
+    assert.deepEqual(sizes,[1,2]);
+    await assert.rejects(createCopilotAsk(vscode,{language:"en",inactive:true,remember:assert.fail}),
+        {code:"COPILOT_CANCELLED"});
+});
+
+test("cancelling a pending Quick Pick closes it without persisting a late choice",async ()=>{
+    const controller=new AbortController();
+    const vscode=host(async()=>[{id:"a"},{id:"b"}]);
+    const ready=Promise.withResolvers(),choice=Promise.withResolvers();
+    vscode.window={showQuickPick:(_items,_options,token)=>{ready.resolve(token);return choice.promise;}};
+    let saved=false;
+    const selecting=createCopilotAsk(vscode,{language:"en",signal:controller.signal,remember:()=>{saved=true;}});
+    const token=await ready.promise;
+    controller.abort();
+    await assert.rejects(selecting,{name:"AbortError"});
+    assert.ok(token.isCancellationRequested && token.disposed);
+    choice.resolve({id:"b"});
+    await new Promise(setImmediate);
+    assert.equal(saved,false);
 });
 
 test("stopping a task cancels the in-flight Copilot request and rejects subsequent turns", async () => {

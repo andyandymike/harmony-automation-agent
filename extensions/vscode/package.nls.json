@@ -3,6 +3,8 @@
   "command.detectEnvironment": "Detect and Configure Tools",
   "command.aiChat": "Continue in External AI Chat",
   "config.aiProvider": "Model provider for tasks inside the workbench.",
+  "command.selectCopilotModel": "Select Copilot Model",
+  "config.copilotModel": "Copilot model ID for workbench tasks. Run Harmony Agent: Select Copilot Model to choose one. When empty, the first task asks you to choose if multiple models are available.",
   "config.codexPath": "Optional path to the signed-in Codex CLI executable.",
   "extension.description": "Record, replay, and diagnose HarmonyOS UI workflows from VS Code.",
   "workspaceTrust.description": "Harmony Agent runs local tools and can execute pytest cases from the workspace.",

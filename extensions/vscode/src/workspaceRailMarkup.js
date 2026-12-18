@@ -17,6 +17,7 @@ function workspaceRailMarkup(icon) {
                 </section>
                 <section id="task-output" aria-labelledby="result-title" hidden>
                     <header><h3 id="result-title"></h3><span id="task-status" role="status"></span></header>
+                    <small id="task-model" class="ai-result-model" hidden></small>
                     <p id="result-goal"></p><ol id="task-steps"></ol>
                     <details id="task-evidence" hidden><summary></summary><div></div><section></section></details><p id="task-save-scope" hidden></p>
                     <p id="task-answer"></p><button class="rail-button" id="task-provider-settings" type="button" hidden></button>

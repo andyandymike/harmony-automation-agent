@@ -70,6 +70,35 @@ test("live preview", async t => {
         () => checkRecovery(preview));
     await t.test("recording starts with elements and supports manual mode changes before and during a recording",
         () => checkRecordingModes(preview));
+    await t.test("phone results retain the actual model independently of the next model choice", () => {
+        const {nodes,update} = preview;
+        const state = {connected:true, device:"A", devices:["A"], tool:"exploration", aiProvider:"copilot", copilotModel:"Next"};
+        const task = {provider:"copilot", modelName:"Model <One>", status:"running", steps:[]};
+        update("zh-CN",{...state, task, busy:true});
+        assert.equal(nodes["task-model"].textContent,"Copilot · Model <One>");
+        assert.ok(!nodes["task-model"].hidden && !nodes["task-stop"].disabled);
+        update("en",{...state,aiProvider:"codex",task:{...task,status:"done"}});
+        assert.equal(nodes["task-model"].textContent,"Copilot · Model <One>");
+        update("en",{...state,task:{...task,provider:"codex"}});
+        assert.equal(nodes["task-model"].hidden,true);
+    });
+    await t.test("a missing model links directly to the Copilot picker while other setup issues keep provider settings", () => {
+        const {nodes,update,messages} = preview;
+        const task = {provider:"copilot", providerSetup:true, modelMissing:true, status:"error", steps:[]};
+        const state = {connected:true, device:"A", devices:["A"], tool:"exploration", aiProvider:"copilot",task};
+        const recovery = nodes["task-provider-settings"];
+        update("zh-CN",state);
+        assert.equal(recovery.hidden,false);
+        assert.equal(recovery.textContent,"选择 Copilot 模型");
+        recovery.handlers.click();
+        assert.deepEqual(messages.pop(),{type:"selectCopilotModel"});
+        update("zh-CN",{...state,organizingCase:true});
+        assert.ok(recovery.disabled);
+        update("en",{...state,task:{...task,modelMissing:false}});
+        assert.ok(!recovery.disabled);
+        recovery.handlers.click();
+        assert.deepEqual(messages.pop(),{type:"aiSettings"});
+    });
     await t.test("a pending tap finishes in its original mode and cancellation is not reported as a sent gesture",
         context => checkGestureBoundary(context, preview));
 });

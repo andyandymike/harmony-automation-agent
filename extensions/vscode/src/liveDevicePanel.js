@@ -54,7 +54,9 @@ class LiveDevicePanel {
             recording: Boolean(state.recording), draftLocation: state.draft?.location, draftFormat: state.draft?.stepFormat,
             phoneRecordingUnavailable: Boolean(state.draft?.phoneUnavailable),
             steps: state.draft?.steps.length, language, text,
-            aiProvider: this.workbench.aiProvider, task: this.workbench.phoneTaskFor?.(state.device) ??
+            aiProvider: this.workbench.aiProvider, copilotModel: this.workbench.copilotModel, activeCopilotModel:this.workbench.activeCopilotModel,
+            organizingCase: Boolean(state.caseReview?.organization?.working),
+            task: this.workbench.phoneTaskFor?.(state.device) ??
                 (state.aiResults.phone?.key === state.device ? state.aiResults.phone : undefined),
             focusTask: Boolean(this.focusTask),
         });

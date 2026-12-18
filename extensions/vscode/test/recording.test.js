@@ -214,7 +214,7 @@ test("an unplugged phone retains its recording and watches but loses stale contr
     assert.deepEqual(bench.state.draft,draft);
 });
 
-function assistantWorkbench(t) {
+function assistantWorkbench(t, configure) {
     const fs = require("node:fs/promises");
     const {pathToFileURL,fileURLToPath} = require("node:url");
     const folder = mkdtempSync(path.join(workbenchFixtures,"assistant-"));
@@ -245,6 +245,7 @@ function assistantWorkbench(t) {
             assert.ok(item,"Unexpected model request");
             return {text:[JSON.stringify(item)]};
         }}]};
+        configure?.(v);
     });
     t.after(()=>bench.deactivate());
     const start=async()=>{
@@ -261,6 +262,109 @@ function assistantWorkbench(t) {
     };
     return {bench,latest,start,task,decisions,calls};
 }
+
+function copilotWorkbench(t,{readOnly=false}={}) {
+    const saved={}, queries=[], warnings=[], writes=[], requests=[], choices=[];
+    const catalog=[{name:"First",id:"first"},{name:"Second",id:"second"}];
+    let notify;
+    const fixture=assistantWorkbench(t,v=>{
+        v.ConfigurationTarget={Global:1};
+        v.workspace.getConfiguration=()=>({
+            get:(key,fallback)=>saved[key] ?? fallback,
+            async update(key,value,target) {
+                if (readOnly) throw new Error("settings locked");
+                writes.push([key,value,target]);
+                saved[key]=value;
+                notify(key);
+            },
+        });
+        const listeners=[];
+        v.workspace.onDidChangeConfiguration=fn=>{listeners.push(fn);return {dispose(){}};};
+        notify=key=>listeners.forEach(fn=>fn({affectsConfiguration:name=>name==="harmonyAgent."+key}));
+        v.window.showQuickPick=async items=>items[choices.shift()];
+        v.window.showWarningMessage=v.window.showInformationMessage=async msg=>{warnings.push(msg);};
+        const original=v.lm.selectChatModels;
+        v.lm.selectChatModels=async selector=>{
+            queries.push(selector);
+            const [stub]=await original();
+            return catalog.map(entry=>({...entry,sendRequest(...args) {
+                requests.push(entry.id);
+                return stub.sendRequest(...args);
+            }}));
+        };
+    });
+    return {...fixture,saved,queries,warnings,writes,requests,choices,catalog,notify};
+}
+
+test("Copilot selection persists from the workbench and the command palette, and finished tasks keep their own model",async t=>{
+    const {bench,latest,start,task,queries,writes,requests,choices,catalog,decisions}=copilotWorkbench(t);
+    await start();
+    assert.deepEqual(queries,[]); // Opening a tab must not request Copilot permissions.
+    assert.equal(bench.state.copilotModel,"");
+    choices.push(1);
+    await bench.send("selectCopilotModel");
+    assert.deepEqual(writes,[["copilotModel","second",1]]);
+    assert.equal(bench.state.copilotModel,"Second");
+    assert.equal(latest().copilotModel,"Second");
+    assert.deepEqual(requests,[]);
+    await task("Open menu");
+    assert.deepEqual(queries,[{vendor:"copilot"},{vendor:"copilot",id:"second"}]);
+    assert.deepEqual(requests,["second","second"]);
+    assert.equal(latest().task.modelName,"Second");
+    assert.equal(bench.state.activeCopilotModel,undefined);
+    choices.push(0);
+    await bench.runCommand("harmonyAgent.selectCopilotModel");
+    assert.equal(bench.state.copilotModel,"First");
+    assert.equal(latest().task.modelName,"Second");
+    catalog.shift();
+    await bench.live.send({type:"phoneTask",device:"one",goal:"Review page"});
+    assert.equal(latest().task.status,"error");
+    assert.match(latest().task.answer,/unavailable/);
+    assert.equal(latest().task.modelMissing,true);
+    assert.deepEqual(requests,["second","second"]);
+    assert.deepEqual(decisions,[]);
+    assert.equal(bench.state.copilotModel,"First");
+});
+
+test("first-use cancellation makes no model request and a running task cannot change models",async t=>{
+    const {bench,latest,start,choices,requests,decisions,writes,warnings,queries}=copilotWorkbench(t);
+    await start();
+    const run=()=>bench.live.send({type:"phoneTask",device:"one",goal:"Look around"});
+    await run();
+    assert.equal(latest().task.status,"cancelled");
+    assert.deepEqual(requests,[]);
+    assert.deepEqual(writes,[]);
+    choices.push(1);
+    const pending=latch(), entered=latch();
+    decisions.push(()=>{entered.resolve();return pending.promise;});
+    const running=run();
+    await entered.promise;
+    assert.equal(bench.state.activeCopilotModel,"Second");
+    assert.equal(latest().task.modelName,"Second");
+    await bench.runCommand("harmonyAgent.selectCopilotModel");
+    assert.equal(queries.length,2);
+    assert.match(warnings[0],/Finish the current task/);
+    pending.resolve({text:[JSON.stringify({action:"done",text:"Finished"})]});
+    await running;
+    assert.deepEqual(writes,[["copilotModel","second",1]]);
+    assert.equal(bench.state.activeCopilotModel,undefined);
+});
+
+test("managed settings keep a window-only preference and a configuration change clears it",async t=>{
+    const {bench,start,task,choices,warnings,writes,requests,saved,notify}=copilotWorkbench(t,{readOnly:true});
+    await start();
+    choices.push(1);
+    await bench.send("selectCopilotModel");
+    assert.match(warnings[0],/this window only/);
+    assert.deepEqual(writes,[]);
+    await task("Open menu");
+    assert.deepEqual(requests,["second","second"]);
+    saved.copilotModel="first";
+    notify("copilotModel");
+    assert.equal(bench.state.copilotModel,"first");
+    await task("Open menu again");
+    assert.deepEqual(requests,["second","second","first","first"]);
+});
 
 test("assistant tasks save as control workflows with both boundaries through recording and case review",async t=>{
     const {bench,start,task}=assistantWorkbench(t);

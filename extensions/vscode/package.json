@@ -2,7 +2,7 @@
   "name": "harmony-agent-workbench",
   "displayName": "Harmony Agent",
   "description": "%extension.description%",
-  "version": "0.20.36",
+  "version": "0.20.37",
   "publisher": "harmony-automation-agent",
   "license": "MIT",
   "repository": {
@@ -42,6 +42,7 @@
     },
     "commands": [
       { "command": "harmonyAgent.askAI", "category": "Harmony Agent", "title": "%command.askAI%" },
+      { "command": "harmonyAgent.selectCopilotModel", "category": "Harmony Agent", "title": "%command.selectCopilotModel%" },
       { "command": "harmonyAgent.openAIChat", "category": "Harmony Agent", "title": "%command.aiChat%" },
       { "command": "harmonyAgent.openLiveDevice", "category": "Harmony Agent", "title": "%command.live%" },
       { "command": "harmonyAgent.openWorkbench", "category": "Harmony Agent", "title": "%command.open%", "icon": "$(device-mobile)" },
@@ -69,6 +70,10 @@
         "harmonyAgent.aiProvider": {
           "type": "string", "enum": ["copilot", "codex"], "default": "copilot", "scope": "machine",
           "description": "%config.aiProvider%"
+        },
+        "harmonyAgent.copilotModel": {
+          "type": "string", "default": "", "scope": "machine",
+          "description": "%config.copilotModel%"
         },
         "harmonyAgent.codexPath": {
           "type": "string", "default": "", "scope": "machine", "description": "%config.codexPath%"

@@ -8,6 +8,36 @@ const os = require("node:os");
 const {setTimeout:wait} = require("node:timers/promises");
 const load = require("../test-support/loadWebview");
 const {AgentClient} = require("../src/agent");
+const {messagesFor} = require("../src/strings");
+
+test("Copilot picker is available from settings and exploration, shows the actual model and locks during tasks",async()=>{
+    const {copilotModelButton,resultModelMarkup} = await load("copilotModel");
+    for (const language of ["en","zh-CN"]) {
+        const t = messagesFor(language);
+        const state = {aiProvider:"copilot",tool:"exploration",devices:[]};
+        assert.ok(copilotModelButton(state,t).includes(t.stationSelectModel));
+        assert.equal(copilotModelButton({...state,tool:"network"},t),"");
+        const menu = copilotModelButton({...state,tool:"network"},t,true);
+        assert.ok(menu.includes(t.stationSelectCopilotModel));
+        assert.match(menu,/data-type="selectCopilotModel"/);
+        for (const inMenu of [true,false]) {
+            assert.equal(copilotModelButton({...state,aiProvider:"codex"},t,inMenu),"");
+            assert.match(copilotModelButton({...state,busy:true},t,inMenu),/disabled/);
+            assert.match(copilotModelButton({...state,explorationWorking:true},t,inMenu),/disabled/);
+            assert.match(copilotModelButton({...state,caseReview:{organization:{working:true}}},t,inMenu),/disabled/);
+        }
+        const modelName = 'Model "custom" <v2>';
+        for (const html of [copilotModelButton({...state,copilotModel:modelName},t),resultModelMarkup({provider:"copilot",modelName})]){
+            assert.match(html,/Model &quot;custom&quot; &lt;v2&gt;/);
+            assert.doesNotMatch(html,/<v2>/);
+        }
+        const running = copilotModelButton({...state,tool:"network",activeCopilotModel:"Actual",copilotModel:"Next"},t);
+        assert.match(running,/disabled/);
+        assert.match(running,/Actual/);
+        assert.doesNotMatch(running,/Next/);
+        assert.equal(resultModelMarkup({provider:"copilot"}),"");
+    }
+});
 
 test("each workspace tab keeps the actual task owner and independent stop controls",async()=>{
     const {stationActivity}=await load("stationActivity");

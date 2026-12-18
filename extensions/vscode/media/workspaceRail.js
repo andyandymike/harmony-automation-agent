@@ -1,4 +1,5 @@
 import { vscode } from "./bridge.js";
+import { copilotModelLocked, resultModelLabel } from "./copilotModel.js";
 
 const el = id => document.getElementById(id);
 const postLive = message => vscode.postMessage({ ...message, channel: "live" });
@@ -26,7 +27,6 @@ function updateAssistant() {
     label("task-run", t.startTask);
     label("task-stop", t.stopTask);
     label("task-save", t.taskReview);
-    el("task-provider-settings").textContent = t.stationProviderSettings;
     el("task-read").disabled = blocked;
     el("task-run").disabled = blocked || !goal.value.trim();
     el("task-run").hidden = active;
@@ -53,6 +53,9 @@ function updateAssistant() {
         }));
     }
     el("task-output").hidden = !task;
+    const modelLabel = resultModelLabel(task);
+    el("task-model").hidden = !modelLabel;
+    el("task-model").textContent = modelLabel;
     if (!task) {
         el("assistant-status").textContent = "";
         lastTaskStatus = lastTaskGoal = undefined;
@@ -104,7 +107,12 @@ function updateAssistant() {
     } else evidence.open = false;
     el("task-save-scope").hidden = !(receipts.length && task.canSave);
     el("task-save-scope").textContent = t.aiSaveControls;
-    el("task-provider-settings").hidden = task.providerSetup !== true;
+    const recovery = el("task-provider-settings");
+    const missing = task.modelMissing && state.aiProvider === "copilot";
+    recovery.hidden = task.providerSetup !== true;
+    recovery.disabled = Boolean(missing && copilotModelLocked(state));
+    recovery.dataset.action = missing ? "selectCopilotModel" : "aiSettings";
+    recovery.textContent = missing ? t.stationSelectCopilotModel : t.stationProviderSettings;
     el("task-save").hidden = !task.canSave;
     el("task-save").disabled = reviewBlocked;
 }
@@ -145,4 +153,7 @@ el("task-goal").addEventListener("keydown", event => {
 el("task-read").addEventListener("click", () => postLive({ type: "phoneTask", readOnly: true, device:state.device }));
 el("task-stop").addEventListener("click", () => postLive({ type: "cancelAI" }));
 el("task-save").addEventListener("click", () => postLive({ type: "reviewTask", id:state.task?.id, device:state.device }));
-el("task-provider-settings").addEventListener("click", () => vscode.postMessage({ type: "aiSettings" }));
+el("task-provider-settings").addEventListener("click", () => {
+    const recovery = el("task-provider-settings");
+    if (!recovery.disabled) vscode.postMessage({ type: recovery.dataset.action });
+});

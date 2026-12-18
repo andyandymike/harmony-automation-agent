@@ -3,6 +3,8 @@
   "command.detectEnvironment": "自动检测并配置环境",
   "command.aiChat": "在外部 AI 聊天中继续",
   "config.aiProvider": "工作台内执行 AI 任务使用的模型来源。",
+  "command.selectCopilotModel": "选择 Copilot 模型",
+  "config.copilotModel": "工作台使用的 Copilot 模型 ID。可通过命令「Harmony Agent: 选择 Copilot 模型」选择。留空且有多个可用模型时，首次执行任务会提示选择。",
   "config.codexPath": "可选，填写已登录的 Codex CLI 可执行文件路径。",
   "extension.description": "在 VS Code 中录制、重跑和诊断 HarmonyOS 界面工作流。",
   "workspaceTrust.description": "Harmony Agent 会运行本机工具，也能执行工作区中的 pytest 用例。",

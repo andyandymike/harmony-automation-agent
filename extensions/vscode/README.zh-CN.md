@@ -8,10 +8,10 @@
 
 ## 安装
 
-`0.20.36` 版 VSIX 已内置 Harmony Agent 运行时。只使用工作台时，无需另装 CLI、下载 wheel 或执行 pip 安装。
+`0.20.37` 版 VSIX 已内置 Harmony Agent 运行时。只使用工作台时，无需另装 CLI、下载 wheel 或执行 pip 安装。
 
 1. 在连接手机的电脑上安装桌面版 VS Code 1.101 或更新版本，以及 Python 3.10+。操作设备还需要 DevEco SDK 或 HarmonyOS 命令行工具提供的官方 HDC。
-2. 在 VS Code 里选择 **扩展 → 从 VSIX 安装…**，打开 `harmony-agent-workbench-0.20.36.vsix`。
+2. 在 VS Code 里选择 **扩展 → 从 VSIX 安装…**，打开 `harmony-agent-workbench-0.20.37.vsix`。
 3. 打开受信任的工作区，点击活动栏的 **Harmony Agent**。工作台会自动查找本机工具。Mac 上可以直接从访达启动 VS Code。即使 PATH 里没有相关命令，插件也会检查 DevEco Studio、Homebrew 和 Python 的常见安装位置。
 
 ### 查看或更改检测到的路径
@@ -39,7 +39,7 @@
 ```sh
 cd extensions/vscode
 npm run package
-code --install-extension ./harmony-agent-workbench-0.20.36.vsix
+code --install-extension ./harmony-agent-workbench-0.20.37.vsix
 ```
 
 如果终端找不到 `code` 命令，可从扩展菜单安装生成的 VSIX。需要在终端单独使用 CLI 时，参阅[命令行安装说明](https://github.com/andyandymike/harmony-automation-agent/blob/main/docs/installation.md)。
@@ -200,10 +200,14 @@ def harmony_route(project_gateway):
 
 ## AI 提供方设置
 
-打开工作台的 **设置** 菜单，点 **AI 提供方设置**。探索测试、真机任务、录制检查建议和步骤解释都使用 `harmonyAgent.aiProvider` 选定的模型。
+打开工作台的 **设置** 菜单，点 **AI 提供方设置**。探索测试、真机任务、录制检查建议和步骤解释都使用 `harmonyAgent.aiProvider` 选定的提供方。
 
 - **GitHub Copilot** 是 AI 命令的默认提供方。在 VS Code 登录 Copilot 账号。若 VS Code 询问模型使用权限，允许 Harmony Agent 使用模型。
 - **Codex** 需要已登录的本机 Codex CLI 0.146.0 或更新版本。需要登录时运行 `codex login`，在设置中选 `codex`。如果找不到可执行文件，填写 `harmonyAgent.codexPath`。
+
+选用 Copilot 后，在 **AI 探索** 页点击 **Copilot · 选择模型**，或从 **设置 → 选择 Copilot 模型** 打开列表。也可以在命令面板运行 **Harmony Agent: 选择 Copilot 模型**。按名称或 ID 搜索并选中模型。工作台内的 AI 功能共用这个选择，外部 Copilot Chat 仍使用它自己的模型设置。
+
+未指定模型时，只有一个可用模型就直接使用，有多个则在首次执行 AI 任务时提示选择。选择结果保存在本机的 `harmonyAgent.copilotModel` 设置中。如果设置只读，选择仅在当前窗口生效。已选模型不可用时，请重新打开列表选择。任务执行时可以看到模型名称。
 
 使用这些 AI 功能时，所选提供方会收到任务目标以及相关页面控件或运行证据。
 

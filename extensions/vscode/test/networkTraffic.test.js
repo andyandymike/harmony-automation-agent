@@ -50,6 +50,15 @@ test("incoming records keep the inspected request through failures and base URL 
     assert.equal(selected(render()),"good");
 });
 
+test("network explanations identify only the model that reviewed this exchange",async()=>{
+    const {detailView} = await loadWebview("networkDetail");
+    const row=exchange("detail",200);
+    const render=key=>detailView(row,[row],{tab:"response"},null,english,"en",false,{
+        ai:{key,provider:"copilot",modelName:"Model <One>",status:"done",answer:"Looks good."}});
+    assert.match(render("detail"),/Copilot · Model &lt;One&gt;/);
+    assert.doesNotMatch(render("other"),/Copilot/);
+});
+
 test("retained JSON syntax escapes payloads, preserves text and leaves active matches intact",async()=>{
     const {detailView}=await loadWebview("networkDetail");
     const row=exchange("detail",200), body={note:'<img onerror="x"> & test',missing:null,amount:-12.5,enabled:true};
