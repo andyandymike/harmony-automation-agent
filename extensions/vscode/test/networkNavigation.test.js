@@ -146,6 +146,60 @@ test("group management opens the batch editor and the group heading resumes its 
     assert.match(click("editSequence",{id:"Second sequence"}),/id="ne-1-path"[^>]*value="\/second"/);
     click("cancel");
     assert.doesNotMatch(title(chinese()),/继续编辑草稿/);
+    assert.match(click("undoCancel"),/id="ne-1-path"[^>]*value="\/second"/);
+    view.networkInput({id:"ne-rule",dataset:{},value:"0"},render);
+    assert.match(render(),/id="ne-0-path"[^>]*value="\/unsaved"/);
+    assert.match(click("cancel"),/data-net="undoCancel"/);
+    assert.doesNotMatch(click("sceneNewRule"),/data-net="undoCancel"/);
+    click("cancelRuleDraft");
+});
+
+test("Undo restores a cancelled rewrite as a copy if its matching rule changed",async()=>{
+    const {view,model,click,render,rewrite,messages}=await workspace();
+    click("mock");click("sceneRule",{id:rewrite.id});
+    view.networkInput({dataset:{ns:"pattern"},value:"/changed"},render);
+    assert.doesNotMatch(render(),/data-net="sceneNewRule"|data-net="sceneNewSequence"/);
+    assert.match(click("studio-discard"),/data-net="undoCancel"/);
+    rewrite.match.value="/other";
+    const restored=click("undoCancel");
+    assert.match(restored,/\/changed/);
+    assert.match(restored,/data-net="studio-fork"/);
+    assert.doesNotMatch(restored,/data-net="studio-apply"/);
+    assert.equal(messages.length,0);
+});
+
+test("network editor shortcuts save only the focused draft, and Escape parks it",async()=>{
+    const {view,model,click,render,rewrite,messages}=await workspace();
+    click("mock");click("sceneRule",{id:rewrite.id});
+    view.networkInput({dataset:{ns:"pattern"},value:"/keyboard"},render);
+    const target={closest:selector=>selector.includes(".net-studio-inline")?editor:null};
+    const editor={querySelector:selector=>{
+        const button=(render().match(/<button\b[^>]*>/g)||[]).find(tag=>{
+            const action=tag.match(/data-net="([^"]+)"/)?.[0];
+            return action && selector.includes(action);
+        });
+        return button && {disabled:button.includes(" disabled"),click:()=>click(button.match(/data-net="([^"]+)"/)[1])};
+    }};
+    const key=(key,options={})=>{
+        let prevented=false;
+        const handled=view.networkEditorKeydown({key,target,preventDefault(){prevented=true;},...options});
+        assert.equal(prevented,handled);
+        return handled;
+    };
+    assert.equal(key("s",{metaKey:true,isComposing:true}),false);
+    assert.equal(key("s",{ctrlKey:true,shiftKey:true}),false);
+    assert.equal(key("Escape"),true);
+    assert.match(click("sceneRule",{id:rewrite.id}),/\/keyboard/);
+    assert.equal(key("s",{metaKey:true}),true);
+    assert.equal(key("s",{ctrlKey:true}),true);
+    assert.equal(messages.length,1);
+    assert.equal(messages[0].type,"networkUpsertRule");
+    assert.equal(messages[0].rule.match.value,"/keyboard");
+    editor.querySelector=selector=>{
+        assert.doesNotMatch(selector,/send|replay/);
+        return null;
+    };
+    assert.equal(key("s",{ctrlKey:true}),false);
 });
 
 test("a disabled sequence test shows the next prerequisite next to its button", async () => {
@@ -421,6 +475,10 @@ test("returning to either source or field restores its independent rule draft, i
     click("returnExchange",{id:other.id});from(source,seed);
     assert.match(render(),/id="ns-id"[^>]+value="Field draft"/);
     click("cancelRuleDraft",{id:source.id});
+    assertPrimary(render(),"requests");
+    assert.match(click("undoCancel"),/id="ns-id"[^>]+value="Field draft"/);
+    click("cancelRuleDraft",{id:source.id});
+    assert.equal(messages.length,1);
 });
 
 test("captured sequence edits are isolated to one rule and destination even if other rules change",async()=>{

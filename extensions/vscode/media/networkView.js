@@ -3,10 +3,11 @@ import { nativeCaptureStatus } from "./nativeCapture.js";
 import { studioView, studioClick, studioInput, openStudio, resumeStudioRules, resumeStudioReplay, resumeStudioComposer, resumeRequestRuleDraft, closeStudioComposer, observeStudio, studioActive, editingRuleId, resendSourceId, moveStudioRule, moveComposerResponse, hasRequestRuleDraft } from "./networkStudio.js";
 import { scenarioView, scenarioClick, scenarioInput, editMatchedScenario, receiveScenarioDraft, showScenarioOverview, ruleToggleSelector, moveScenarioResponse } from "./networkScenarios.js";
 import { tabList, tabPanels } from "./ui/tabs.js";
+import { actionButton } from "./ui/controls.js";
 import { fieldSeed } from "./networkFieldActions.js";
 import { fieldText, hasRetainedRule } from "./networkInspector.js";
 
-let tab="requests", requestPage="traffic", mockPage="groups", filterVersion, pendingExchange, pendingMatch;
+let tab="requests", requestPage="traffic", mockPage="groups", filterVersion, pendingExchange, pendingMatch, cancelledDraft;
 const words=lang=>(en,zh)=>/^zh/i.test(lang)?zh:en;
 
 function showRequests() {
@@ -139,6 +140,9 @@ export function networkView(model,lang) {
         const replay=requestPage==="resend" && resumeStudioReplay();
         panel=trafficView(model,n,w,lang,record=>replay && resendSourceId()===record.id ? studioView(model,w,{embedded:true}) : "",hasRequestRuleDraft);
     }
+    if(cancelledDraft && cancelledDraft.owner!==rules.network.activeScenarioId) cancelledDraft=undefined;
+    if(cancelledDraft) panel=`<div class="net-undo" role="status">${w("Draft discarded.","已放弃草稿。")}
+        ${actionButton(w("Undo","撤销"),{disabled:loading,attrs:{"data-net":"undoCancel"}})}</div>`+panel;
     const capture=tab==="requests" || n.capturing ? nativeCaptureStatus(n,w,model) : "";
     return `<section class="net-view"><header class="net-heading">${tabList(tabs)}</header>${capture}${tabPanels(tabs,panel)}</section>`;
 }
@@ -153,13 +157,34 @@ export function networkClick(el,model,send,render) {
     const live=model.network;
     if(!live)return false;
     const rules=ruleModel(model), n=tab==="mock" ? rules.network : live;
+    // Keep one cancelled form until the next network action. Undo never issues a host command.
+    if(id==="undoCancel") {
+        if(!cancelledDraft || model.busy || model.networkLoading)return true;
+        const {owner,restore,page,focus}=cancelledDraft;
+        cancelledDraft=undefined;
+        if(owner===rules.network.activeScenarioId && restore(rules.network)){
+            tab="mock";mockPage=page;
+            render();
+            if(typeof document!=="undefined")document.querySelector(focus)?.focus();
+        } else render();
+        return true;
+    }
+    cancelledDraft=undefined;
+    function offerUndo(restore,focus,page="groups"){
+        cancelledDraft={owner:rules.network.activeScenarioId,restore,page,focus};
+        if(typeof document!=="undefined")queueMicrotask(()=>document.querySelector('[data-net="undoCancel"]')?.focus());
+    }
+    if(id==="studio-list" && tab==="mock"){
+        const current=editingRuleId();
+        showScenarioOverview(rules.network,current ? ruleToggleSelector(rules.network,current) : "#scenario-title");
+    }
     if (tab==="mock" && mockPage==="groups" && ["sceneNewSequence","editSequence","edit"].includes(id) && studioActive()==="rule")
         openStudio("rules",n);
-    if(studioClick(el,tab==="mock"?rules:model,send,render) || trafficClick(el,render,send) ||
-        (tab==="mock" && scenarioClick(el,rules,send,render)))return true;
+    if(studioClick(el,tab==="mock"?rules:model,send,render,offerUndo) || trafficClick(el,render,send) ||
+        (tab==="mock" && scenarioClick(el,rules,send,render,offerUndo)))return true;
     const lookup=id=>exchangeFor(n,id);
     if(id==="cancelRuleDraft"){
-        if(!closeStudioComposer(rules.network))return true;
+        if(!closeStudioComposer(rules.network,offerUndo))return true;
         mockPage="groups";
         id=lookup(el.dataset.id)?"returnExchange":"parentScene";
     }
@@ -173,7 +198,8 @@ export function networkClick(el,model,send,render) {
         tab="mock";
     }
     else if(id==="parentScene"){
-        tab="mock";mockPage="groups";openStudio("rules",rules.network);showScenarioOverview(rules.network);
+        tab="mock";mockPage="groups";openStudio("rules",rules.network);
+        showScenarioOverview(rules.network,cancelledDraft?'[data-net="undoCancel"]':undefined);
     }
     else if(id==="sceneRules" || id==="sceneNewRule"){
         mockPage=id==="sceneRules"?"groups":"create";
@@ -296,6 +322,22 @@ export function networkClick(el,model,send,render) {
     }
     return true;
 }
+// Limit shortcuts to the editor that owns focus. A resend is never a save action.
+export function networkEditorKeydown(event) {
+    if(event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey)return false;
+    const modifier=event.ctrlKey || event.metaKey;
+    const save=modifier && event.key.toLowerCase()==="s";
+    if(!save && (modifier || event.key!=="Escape"))return false;
+    const editor=event.target.closest(".ns-compose, .sc-editor, .net-studio-inline[data-net-editor]");
+    if(!editor || event.target.closest('[role="menu"], [role="dialog"], [data-item-menu-trigger]'))return false;
+    const action=editor.querySelector(save ? '[data-net="studio-apply"], [data-net="apply"]' :
+        '[data-net="sequenceOverview"], [data-net="studio-list"], [data-net="returnExchange"], [data-net="parentScene"]');
+    if(!action)return false;
+    event.preventDefault();
+    if(!action.disabled && !event.repeat)action.click();
+    return true;
+}
+
 export function networkInput(el,render,send) {
     return studioInput(el,render,send)||trafficInput(el,render)||scenarioInput(el,render);
 }

@@ -18,8 +18,7 @@ export function workflowDebugView(model,language,t) {
         return `<section class="plan-preview"><h2>${w("Debug workflow","调试流程")}</h2>
             <p role="status">${escape(paused ? w("Paused before ","已暂停，即将执行 ") + debug.path + " · " + (t[debug.operation] || debug.operation) :
                 debug.status === "stopping" ? w("Stopping…","正在停止…") : w("Running…","正在运行…"))}</p>
-            <div class="toolbar">${action("step",w("Step once","执行一步"),off(!paused))}${action("continue",w("Continue","继续"),off(!paused))}
-                ${action("stop",w("Stop debugging","停止调试"),off(debug.status === "stopping"))}</div>
+            ${paused ? `<div class="toolbar">${action("step",w("Step once","执行一步"))}${action("continue",w("Continue","继续"))}</div>` : ""}
             ${paused ? `<label>${w("Check a locator in the paused frame","在暂停帧中验证定位器")}
                 <input id="debug-locator" value="${escape(locators.get(debug.id) || "")}" placeholder='{"id":"…"}'></label>
                 ${action("probe",w("Find matches","查看匹配"))}

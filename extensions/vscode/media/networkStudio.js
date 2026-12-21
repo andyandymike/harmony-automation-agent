@@ -195,7 +195,6 @@ function retainRuleDraft() {
     const form=state.form;
     form.draftKey??=crypto.randomUUID();
     (state.drafts??=new Map()).set(form.draftKey,form);
-    state.discarding=false;
 }
 function draftFor(panel,id) {
     if(!panel?.drafts || !id)return;
@@ -206,8 +205,9 @@ export function groupHasRuleDraft(groupId) {
     const panel=state.scenarioId===groupId ? state : rulePanels.get(groupId);
     return Boolean(panel?.drafts?.size);
 }
-function draftButtons(w) {
-    return [...(state.drafts?.values() || [])].map(form=>
+function draftButtons(w,{embedded=false}={}) {
+    // In a group, clicking the marked "Unsaved" row already resumes that rule.
+    return [...(state.drafts?.values() || [])].filter(form=>!embedded || form.detached || !form.owner.originalRule).map(form=>
         button("continue",w("Continue editing ","继续编辑 ")+(form.id || form.owner.originalRule?.id || w("Draft","草稿")),
             {id:form.draftKey,disabled:!!state.feedback.busyOperation})).join("");
 }
@@ -252,12 +252,21 @@ export function resumeStudioComposer() {
     state=composer;
     return true;
 }
-export function closeStudioComposer(network) {
-    if(composer?.feedback.busyOperation==="networkUpsertRule")return false;
-    if(composer)pendingOperations.delete(composer.feedback.operationId);
+export function closeStudioComposer(network,offerUndo) {
+    if(!composer || composer.feedback.busyOperation==="networkUpsertRule")return false;
+    const saved=composer;
+    pendingOperations.delete(saved.feedback.operationId);
     resumeStudioRules(network);
-    if(composer) composers.delete(composer.key);
+    composers.delete(saved.key);
     composer=undefined;
+    if(saved.dirty)offerUndo?.(()=>{
+        if(composers.has(saved.key))return false;
+        parkPanel();
+        saved.feedback={};
+        composers.set(saved.key,saved);
+        composer=state=saved;
+        return true;
+    },"#ns-compose-title","create");
     return true;
 }
 function sourceDraftKey(id,seed) {
@@ -313,7 +322,6 @@ export function openStudio(page,network,record,rule,seed) {
     if (state.feedback.busyOperation==="networkUpsertRule") return;
     reconcileDrafts(network);
     const parked=draftFor(state,rule?.id);
-    state.discarding=false;
     state.page=page;
     clearFeedback();
     state.removeId=state.rename=state.savedSourceId=undefined;
@@ -391,6 +399,12 @@ function observeOperation(op,n) {
             composers.delete(panel.key);
             if(composer===panel)composer=undefined;
             if(focusRules)queueMicrotask(()=>document.getElementById("scenario-title")?.focus());
+        } else if(state===panel && typeof document!=="undefined" && document.querySelector(".sc-rule-select[aria-expanded=true]")) {
+            const savedId=panel.form.id.trim();
+            queueMicrotask(()=>{
+                if(document.activeElement===document.body)
+                    [...document.querySelectorAll(".sc-rule-select")].find(row=>row.dataset.id===savedId)?.focus();
+            });
         }
     }
     if(op.type==="networkRuleUndo") f.notice=["Rule restored","规则已恢复"];
@@ -408,8 +422,10 @@ function observeOperation(op,n) {
 }
 function button(id,title,options={}) {
     return actionButton(title, {primary: options.primary, disabled: options.disabled, attrs: {
+        "aria-keyshortcuts": id==="apply"?"Control+S Meta+S":undefined,
+        title: id==="apply"?title+" (Ctrl/⌘+S)":options.title,
         "data-net": "studio-"+id, "data-id": options.id, "data-index": options.index,
-        "aria-label": options.title, title: options.title,
+        "aria-label": options.title,
     }});
 }
 function fields(key,title,value,{choices,rows,placeholder="",disabled=false,index,mono=false,type="text"}={}) {
@@ -470,7 +486,8 @@ function returnExchange(n,id,w,quiet=false) {
         {quiet,className:quiet?"ns-parent":"",attrs:{"data-net":"returnExchange","data-id":id}}):"";
 }
 function backToRules(n,form,w) {
-    return returnExchange(n,form.seedId,w)||button("list",w("Back to rules","返回规则列表"));
+    return returnExchange(n,form.seedId,w,true)||actionButton(w("Back to rules","返回规则列表"),{quiet:true,className:"ns-parent",
+        attrs:{"data-net":"studio-list","aria-keyshortcuts":"Escape",title:w("Keep draft and return (Esc)","保留草稿并返回 (Esc)")}});
 }
 function parentScene(n,w) {
     return actionButton(n.scenario.name,{quiet:true,className:"ns-parent",attrs:{"data-net":"parentScene",
@@ -621,13 +638,11 @@ function ruleForm(n,w,model) {
     const {busyOperation}=state.feedback;
     const blocked=!!busyOperation||model.busy;
     const commit=`<div class="ns-apply">${enableRule(form,w)}
-        <div class="ns-tools">${form.draftKey?button("discard",w("Discard changes","放弃修改"),{disabled:blocked}):""}
+        <div class="ns-tools">${form.draftKey?button("discard",w("Cancel","取消"),{disabled:blocked}):""}
             ${form.detached?button("fork",w("Keep as a new disabled rule","另存为停用的新规则"),{disabled:blocked}):
             button("preview",w("Preview on history","预览历史匹配"),{disabled:blocked})+
             button("apply",w("Save rule","保存规则"),{primary:true,disabled:blocked})}</div></div>
-        ${form.detached?note(w("The original rule changed or was removed. You can still save a copy.","原规则已变更或移除，可将本次修改另存为副本。")):""}
-        ${state.discarding?`<div class="ns-confirm">${w("Discard these unsaved changes?","放弃本条规则未保存的修改？")}
-            ${button("keep",w("Keep editing","继续编辑"))}${button("discard-confirm",w("Discard changes","确认放弃"),{disabled:blocked})}</div>`:""}`;
+        ${form.detached?note(w("The original rule changed or was removed. You can still save a copy.","原规则已变更或移除，可将本次修改另存为副本。")):""}`;
     if(form.quickField) {
         const edit=form.edits[0];
         return `<div class="ns-quick"><header class="ns-heading"><div><span class="ns-quiet">${w(...targets[edit.target])}</span>
@@ -638,7 +653,7 @@ function ruleForm(n,w,model) {
             <div><span>${w("Save to rule group","保存到规则组")}</span>${parentScene(n,w)}</div></section>
             ${commit}<div class="ns-quick-more">${button("expand",w("Edit matching and additional fields","编辑匹配范围与其他字段"))}</div></div>`;
     }
-    return `<div class="ns-heading"><div>${parentScene(n,w)}<h2>${form.existing?w("Edit rule","编辑规则"):w("New rule","新建规则")}</h2></div>
+    return `<div class="ns-heading"><h2>${form.existing?w("Edit rule","编辑规则"):w("New rule","新建规则")}</h2>
         ${backToRules(n,form,w)}</div>
         <section class="ns-block"><h3>${w("Match requests","匹配请求")}</h3>
         ${fields("id",w("Rule name","规则名称"),form.id)}
@@ -842,17 +857,18 @@ export function studioView(model,w,{embedded=false,creating=false}={}) {
         ${state.page==="rules"&&state.savedSourceId?returnExchange(n,state.savedSourceId,w):""}
         ${noticeKind==="error" && state.page==="rule" && state.form.existing?button("fork",w("Keep as new draft","保留为新规则草稿")):""}</div>`:"";
     if(creating)return `<section class="net-studio net-studio-compose">${ruleComposer(n,w,model,feedback)}</section>`;
-    const resume=draftButtons(w);
+    const resume=draftButtons(w,{embedded});
     if (embedded && state.page==="rules" && !feedback && !resume && !busyOperation) return "";
     const editor=state.page==="rule" ? ruleForm(n,w,model) : "";
     const form=busyOperation==="networkUpsertRule" ? `<fieldset class="ns-compose-fields" disabled>${editor}</fieldset>` : editor;
-    return `<section class="net-studio${embedded?" net-studio-inline":""}">${state.page==="rules"?feedback+(embedded?resume:ruleList(n,w,model)):state.page==="rule"?form:resendView(n,w,model,embedded)}
+    return `<section class="net-studio${embedded?" net-studio-inline":""}"${editor?" data-net-editor":""}>${state.page==="rules"?feedback+(embedded?resume:ruleList(n,w,model)):state.page==="rule"?form:resendView(n,w,model,embedded)}
         ${busyOperation?`<p class="ns-note" role="status">${w("Working…","处理中…")}</p>`:""}
         ${state.page==="rules"?"":feedback}
         ${scopePreview(n,w)}</section>`;
 }
 function setError(error){state.feedback={notice:error.message,noticeKind:"error"};}
 function invalidate() {
+    if(state===composer)state.dirty=true;
     retainRuleDraft();
     state.confirmRoute=undefined;
     const f=state.feedback;
@@ -906,7 +922,7 @@ export function studioInput(el,render,send) {
     if(key==="renameRule" && state.rename){state.rename.name=el.value;return true;}
     if(key==="upstream"){gateway.upstream=el.value;gateway.notice=undefined;return true;}
     const i=el.dataset.index;
-    const hadFeedback=!!(preview||notice||replayId||state.confirmRoute||state.discarding||
+    const hadFeedback=!!(preview||notice||replayId||state.confirmRoute||
         state.page==="rule" && state!==composer && !state.form.draftKey);
     invalidate();
     const target=i==null?state.form:state.form.edits[Number(i)];
@@ -936,7 +952,7 @@ export function studioInput(el,render,send) {
     if(defaultMethodChoices(key)||hadFeedback||key==="path"||(state===composer && ["pattern","newGroupName","enabled"].includes(key)))render();
     return true;
 }
-export function studioClick(el,model,send,render) {
+export function studioClick(el,model,send,render,offerUndo) {
     const action=el.dataset.net;
     if(state===composer && state.form?.sequence && ["addreply","rmreply","moveReply"].includes(action)) {
         if(!state.feedback.busyOperation && editorAction(state.form.sequence,el)){invalidate();render();}
@@ -976,16 +992,22 @@ export function studioClick(el,model,send,render) {
         case "continue":{
             const form=state.drafts?.get(id);
             if(!busyOperation && form && form.owner.scenarioId===n.activeScenarioId) {
-                clearFeedback();state.form=form;state.discarding=false;state.page="rule";
+                clearFeedback();state.form=form;state.page="rule";
             }
             break;
         }
-        case "discard":state.discarding=true;break;
-        case "keep":state.discarding=false;break;
-        case "discard-confirm":
-            if(state.discarding && !model.busy && !busyOperation) {
-                state.drafts?.delete(state.form.draftKey);
+        case "discard":
+            if(state.page==="rule" && state.form.draftKey && !model.busy && !busyOperation) {
+                const panel=state, form=state.form;
+                panel.drafts.delete(form.draftKey);
                 openStudio("rules",n);
+                offerUndo?.(current=>{
+                    if(state!==panel || state.page!=="rules" || state.feedback.busyOperation || draftFor(state,form.owner.originalRule?.id))return false;
+                    state.drafts.set(form.draftKey,form);
+                    reconcileDrafts(current);
+                    state.form=form;state.page="rule";
+                    return true;
+                },"#ns-id");
             }
             break;
         case "edit":{const rule=n.scenario.rules.find(r=>r.id===id);if(rule?.match)openStudio("rule",n,undefined,rule);break;}

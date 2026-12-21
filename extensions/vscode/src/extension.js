@@ -62,7 +62,7 @@ const networkDeviceActions = new Set(["networkNative", "networkNativeChoose", "n
     "networkStep", "networkExplorationStep"]);
 const localCaseActions = new Set(["openPlan", "editPlan", "caseOpen", "caseNew", "caseReview", "caseDuplicate", "caseRemove", "caseHideSelected", "caseRestore",
     "caseCancel", "caseMoveStep", "caseStepAction", "caseEdit", "caseSave", "caseTargets", "openPytest", "repairApply", "repairDraft",
-    "moveRecordedStep", "removeStep", "removeRecordedSteps", "undoRecordedRemoval", "report", "step"]);
+    "saveRecordingCase", "savePlan", "discardRecord", "moveRecordedStep", "removeStep", "removeRecordedSteps", "undoRecordedRemoval", "report", "step"]);
 
 class Workbench {
     constructor(context) {
@@ -242,7 +242,7 @@ class Workbench {
                 await this.openTool(message.type === "view" ? "inspect" : toolMessages.get(message.type));
             } else if (message.type.startsWith("element")) {
                 await this.perform(() => this.elements.handle(message),{
-                    runtime:!["elementCopySelected","elementUnwatchSelected","elementRemoveSelected","elementUndoRemoval"].includes(message.type)});
+                    runtime:!["elementCopySelected","elementUnwatch","elementUndoUnwatch","elementUnwatchSelected","elementRemoveSelected","elementUndoRemoval"].includes(message.type)});
             } else if (message.type === "networkNativeStop" || message.type === "networkCopyRetained") {
                 // Stopping the recorder and copying archived data also work during a phone action.
                 try { await this.networks.handle(message); }
@@ -328,7 +328,7 @@ class Workbench {
                     runtime:["runExplore","verifyUpdate","revisionRun","revisionVerify"].includes(message.action)});
             } else {
                 await this.perform(() => this.dispatch(message), {runtime:!localCaseActions.has(message.type) || Boolean(message.fromRun) ||
-                    (message.type === "caseTargets" && message.live === true)});
+                    (message.type === "caseTargets" && message.live === true) || (message.type==="discardRecord" && this.state.recording)});
                 if (message.type==="caseOpen" && message.preview && this.panel===panel)
                     void webview.postMessage({type:"caseLibraryPreviewed",id:message.id});
             }
@@ -734,6 +734,7 @@ class Workbench {
         switch (message.type) {
             case "caseNew": this.caseAuthoring.create(); break;
             case "caseReview":
+                if (message.revision!==undefined && this.state.draft && message.revision!==(this.state.draft.stepRevision || 0)) return;
                 if (message.id && !message.fromRun && !this.state.draft) await this.openCase(message.id);
                 await this.caseAuthoring.open(message);
                 break;
@@ -775,6 +776,7 @@ class Workbench {
                 this.editRecordedSteps(message);
                 break;
             case "savePlan": await this.savePlan(message); break;
+            case "saveRecordingCase": await this.saveRecordingCase(message); break;
             case "createPytest": await this.createPytest(message); break;
             case "runPytest": await this.usePytest(true); break;
             case "openPytest": await this.usePytest(false); break;
@@ -1331,10 +1333,25 @@ class Workbench {
             draft.end = draft.stepFormat === "controls" ? boundaryControls(endPage) : [];
             this.state.mode = "workflow";
         }
+        if (!draft.steps.length && !draft.removedSteps?.length && this.state.draft===draft) {
+            this.state.draft = undefined;
+            this.state.mode = "recordings";
+        }
     }
 
     async discardRecording() {
+        const draft = this.state.draft;
+        if (!draft || this.caseAuthoring.candidate) return;
+        const hasSteps = () => Boolean(draft.steps.length || draft.removedSteps?.length);
+        const confirm = async () => await vscode.window.showWarningMessage(
+            this.text.discardAsk, {modal:true}, this.text.discard) === this.text.discard;
+        const asked = hasSteps();
+        if (asked && !await confirm()) return;
+        if (this.state.draft !== draft) return;
         await this.stopRecording();
+        // Stopping a phone capture can deliver the last gesture asynchronously.
+        if (!asked && hasSteps() && !await confirm()) return;
+        if (this.state.draft !== draft) return;
         this.state.draft = undefined;
         this.state.mode = "recordings";
     }
@@ -1375,6 +1392,22 @@ class Workbench {
         }
         draft.stepRevision = current+1;
         delete this.state.aiResults.check;
+    }
+
+    async saveRecordingCase(message) {
+        const {tool, draft, recording} = this.state;
+        if (tool!=="recordings" || recording || !draft?.steps.length || this.caseAuthoring.candidate ||
+            message.revision!==(draft.stepRevision || 0)) return;
+        await this.caseAuthoring.open(message);
+        const c = this.caseAuthoring.candidate;
+        if (!c || c.recording!==draft) return;
+        try {
+            await this.caseAuthoring.save({id:c.id, name:c.name, revision:c.revision});
+        } finally {
+            // Keep a partially written case available for the existing save retry.
+            if (this.caseAuthoring.candidate===c && c.recording===this.state.draft && !c.uri && !c.revision)
+                this.caseAuthoring.cancel();
+        }
     }
 
     async savePlan(message) {

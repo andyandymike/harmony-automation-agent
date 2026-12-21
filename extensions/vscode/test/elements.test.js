@@ -31,19 +31,22 @@ test("picture hit testing, ancestor-scoped suggestions and partial observations"
     assert.throws(()=>parseLocator({textPrefix:""}));
     assert.deepEqual(hitsAt(page.nodes,{x:201,y:200}),[]);
 });
-test("the same verified locator adds native steps and checks, watches a changed value and captures only changes",async()=>{
-    const clip=[], calls=[], writes=[], collected=[];
+test("inspecting a locator adds only press steps and preserves assertions from older drafts",async()=>{
+    const clip=[], calls=[], writes=[];
+    const locator=parseLocator({text:"Cancel",within:{id:"dialog"}});
+    const previous={assert:{selector:locator,property:"enabled",equals:true}};
     const b={state:{mode:"inspect",device:"fixture",page:frame("1")},language:"zh-CN",
-        context:{workspaceState:{get:(_k,v)=>v,update:async()=>{}}},text:{stalePage:"stale",uniqueTarget:"multiple"},
+        context:{workspaceState:{get:()=>[previous],update:async()=>{}}},text:{stalePage:"stale",uniqueTarget:"multiple"},
         session:"test",image:s=>s,agent:{call:async(cmd)=>{calls.push(cmd);return {path:"image"+calls.length}}},setPlan:async()=>{}};
     const v={env:{clipboard:{writeText:async s=>clip.push(s)}},window:{showSaveDialog:async()=>({})},
         workspace:{fs:{writeFile:async(_,data)=>writes.push(JSON.parse(data))}}};
     const ctrl=new ElementsController(b,v);
     ctrl.picking=false;
     await ctrl.sync();
-    const locator=parseLocator({text:"Cancel",within:{id:"dialog"}});
     const msg={frameId:"1",locator,property:"enabled"};
-    for(const type of ["elementCopy","elementWatch","elementStep","elementAssert"]) await ctrl.handle({...msg,type});
+    for(const type of ["elementCopy","elementWatch","elementStep"]) await ctrl.handle({...msg,type});
+    await ctrl.handle({...msg,type:"elementAssert"});
+    assert.deepEqual(ctrl.view.steps,[previous,{command:"press",input:{target:locator}}]);
     assert.deepEqual(JSON.parse(clip[0]),locator);
     assert.deepEqual(ctrl.view.copied,{frameId:"1",key:JSON.stringify(locator)});
     for(const expression of [{text:"Cancel"},{id:"no-such-control"}]) {
@@ -62,7 +65,7 @@ test("the same verified locator adds native steps and checks, watches a changed 
     assert.equal(watch.history.length,1);assert.equal(calls.length,1);
     b.state.page=frame("4",false,false);
     await ctrl.sync();assert.equal(watch.current.state,"partial");
-    await assert.rejects(ctrl.handle({...msg,frameId:"4",type:"elementAssert"}),/multiple/);
+    await assert.rejects(ctrl.handle({...msg,frameId:"4",type:"elementWatch"}),/multiple/);
     await ctrl.handle({type:"elementCopySelected",frameId:"4",refs:["root~4","dialog~4"]});
     assert.deepEqual(JSON.parse(clip.at(-1)),b.state.page.nodes.filter(n=>["root~4","dialog~4"].includes(n.ref)).map(n=>n.selector));
     const revision=ctrl.view.stepsRevision;
@@ -71,8 +74,38 @@ test("the same verified locator adds native steps and checks, watches a changed 
     await ctrl.handle({type:"elementUndoRemoval",revision:ctrl.view.stepsRevision});
     assert.equal(ctrl.view.steps.length,2);
     await ctrl.handle({type:"elementSave"});
-    assert.deepEqual(writes[0],{version:"1",steps:[{command:"press",input:{target:locator}},{assert:{selector:locator,property:"enabled",equals:true}}]});
+    assert.deepEqual(writes[0],{version:"1",steps:[previous,{command:"press",input:{target:locator}}]});
     assert.equal(ctrl.view.steps.length,0);
+});
+
+test("watch pins deduplicate equivalent locators and restore a removed group with its history on the same device",async()=>{
+    const b={state:{mode:"inspect",device:"fixture",page:frame("1")},context:{workspaceState:{get:()=>[]}},
+        image:s=>s,agent:{call:async()=>({path:"shot"})}};
+    const ctrl=new ElementsController(b,{});
+    ctrl.picking=false;
+    await ctrl.sync();
+    const msg={type:"elementWatch",frameId:"1",locator:{text:"Cancel",within:{id:"dialog"}},property:"enabled"};
+    await ctrl.handle(msg);
+    await ctrl.handle({...msg,locator:{within:{id:"dialog"},text:"Cancel"}});
+    await ctrl.handle({...msg,property:"text"});
+    assert.equal(ctrl.view.watches.length,2);
+    b.state.page=frame("2",false);
+    await ctrl.sync();
+    const ids=ctrl.view.watches.map(w=>w.id);
+    await ctrl.handle({type:"elementUnwatchSelected",ids});
+    assert.equal(ctrl.view.watches.length,0);
+    const id=ctrl.view.undoUnwatch;
+    await ctrl.handle({type:"elementUndoUnwatch",id:"old"});
+    assert.equal(ctrl.view.watches.length,0);
+    await ctrl.handle({type:"elementUndoUnwatch",id});
+    assert.deepEqual(ctrl.view.watches.map(w=>w.id),ids);
+    assert.equal(ctrl.view.watches[0].history[0].picture.src,"shot");
+    await ctrl.handle({type:"elementUnwatch",id:ids[0]});
+    const nextUndo=ctrl.view.undoUnwatch;
+    b.state.device="new";
+    await ctrl.sync();
+    await ctrl.handle({type:"elementUndoUnwatch",id:nextUndo});
+    assert.equal(ctrl.view.watches.length,0);
 });
 
 test("locator verification names the actual match independently of workflow or device actions",async t=>{

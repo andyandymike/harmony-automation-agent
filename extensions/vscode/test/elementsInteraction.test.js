@@ -76,6 +76,32 @@ test("the selected control and locator match name their own actions and switchin
     assert.equal(posted.length,1);
 });
 
+test("observable properties have a single accessible watch toggle and never post an assertion",async t=>{
+    const state=fixture(), {ui,update,click}=await webview(t,state);
+    const show=()=>ui.elementControls(state.page.nodes[0]);
+    for (const lang of ["zh-CN","en"]) {
+        update(state,lang);
+        const markup=show();
+        assert.doesNotMatch(markup,/assert|断言/i);
+        assert.equal(markup.match(/data-el="watch"/g).length,3);
+        assert.match(markup,/id="el-watch-visible"[^>]+aria-pressed="false"[^>]+aria-label="(观察|Watch) · 下一步 \(next\) · visible"/);
+        click("assert");
+        assert.equal(posted.length,0);
+        click("watch");
+        const req=posted.pop();
+        assert.equal(req.type,"elementWatch");
+        state.elements.watches=[{id:"watch-id",locator:req.locator,property:req.property,history:[]}];
+        assert.match(show(),/id="el-watch-visible"[^>]+data-el="unwatch" data-id="watch-id" aria-pressed="true"/);
+        ui.elementClick({dataset:{el:"unwatch",id:"watch-id"}});
+        assert.equal(posted.pop().type,"elementUnwatch");
+        state.elements.watches=[];
+        state.elements.undoUnwatch="restore-id";
+        assert.match(ui.elementsFooter(),/data-el="undoUnwatch"/);
+        ui.elementClick({dataset:{el:"undoUnwatch",id:"restore-id"}});
+        assert.equal(posted.pop().type,"elementUndoUnwatch");
+    }
+});
+
 test("watch sampling pauses during input and resumes without losing a verified custom locator",async t=>{
     const state=fixture();
     state.elements.watches=[{id:"watch",property:"visible",history:[],locator:{id:"next"}}];
@@ -130,7 +156,8 @@ test("recording and pending drafts disable workflow edits, leaving copy and watc
         const html=ui.elementsFooter(null,ui.elementControls(next));
         assert.match(html,recording?/正在录制/:/请先保存或放弃录制草稿/);
         assert.match(html,/data-type="workspaceTab" data-view="recordings"/);
-        for (const action of ["assert","step","save","remove","undoRemoval"]) {
+        assert.doesNotMatch(html,/data-el="assert"/);
+        for (const action of ["step","save","remove","undoRemoval"]) {
             assert.match(html,new RegExp('data-el="'+action+'"[^>]*disabled'));
             click(action);
         }
@@ -152,7 +179,7 @@ test("stale edit requests surface a reason while the inspector has a recording d
     state.draft={};
     for (const recording of [true,false]) {
         state.recording=recording;
-        for (const type of ["elementStep","elementAssert","elementRemove","elementRemoveSelected","elementUndoRemoval","elementSave"]) {
+        for (const type of ["elementStep","elementRemove","elementRemoveSelected","elementUndoRemoval","elementSave"]) {
             await assert.rejects(ctrl.handle({type,...input}),recording?/正在录制/:/保存或放弃录制草稿/);
         }
         for (const type of ["elementWatch","elementCopy"]) await ctrl.handle({type,...input});

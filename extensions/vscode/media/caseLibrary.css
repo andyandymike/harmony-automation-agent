@@ -292,6 +292,12 @@
     #workbench .case-step-details .case-role-field label:has(:checked) { border-color:Highlight; }
 }
 #workbench .case-editor .toolbar { margin:2px 0 0; }
+#workbench .case-edit-actions, #workbench .case-discard .toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+#workbench .case-edit-actions > button, #workbench .case-discard .toolbar > button { min-height:30px; }
+#workbench :is(.case-edit-actions,.case-discard) .secondary { border-color:var(--vscode-button-border,var(--line)); }
+#workbench .case-edit-actions [data-bdd="cancel"] { border-color:transparent; }
+.case-discard { grid-column:1/-1; margin-block:6px; }
+#workbench .case-discard > p { margin:0 0 6px; }
 #workbench .case-locator-editor .toolbar {
     position:sticky; bottom:0; z-index:1; padding-block:5px; border-top:1px solid var(--line); background:var(--sidebar);
 }

@@ -2,7 +2,7 @@ import {actionButton,escapeHtml as h} from "./ui/controls.js";
 
 // Capture may run alongside replay. Describe each owner separately so stopping
 // one operation cannot inadvertently stop a different one on the same phone.
-export function stationActivity(model, w) {
+export function stationActivity(model, w, {previewHidden=false}={}) {
     const items = [];
     const step = path => {
         const match = /^steps\[(\d+)\]/.exec(path);
@@ -27,15 +27,17 @@ export function stationActivity(model, w) {
             ${pause && !stopping ? button(w("Pause","暂停"),"explorationPause") : ""}${action}</div>`);
     };
     const capture = model.nativeCapture;
-    if (capture) {
+    const localCapture=model.tool==="network" && model.network?.capturing && model.network.capture;
+    if (capture && !(localCapture && localCapture.id===capture.id && localCapture.status===capture.status)) {
         const manual = capture.mode==="manual" && capture.status==="recording";
         const label = capture.status==="reading" ? w("Reading capture","读取采集结果") :
             capture.status==="starting" ? w("Preparing capture","准备采集") :
             manual ? w("Network capture","网络采集") : w("Timed capture","定时采集");
         add(label,"network",{...capture,detail:capture.bundle,stop:manual ? "networkNativeStop" : undefined});
     }
-    if (model.recording) add(w("Recording","录制中"),"recordings",{
-        detail:w(model.draft.steps.length+" steps",model.draft.steps.length+" 步"),finish:true,stop:"stopRecord"});
+    // The preview's record toggle drains pending taps before finishing.
+    if (model.recording && (previewHidden || model.tool!=="recordings")) add(w("Recording","录制中"),"recordings",{
+        detail:w(model.draft.steps.length+" steps",model.draft.steps.length+" 步"),finish:true,stop:previewHidden ? "stopRecord" : undefined});
     const run=model.activeRun, debug=model.flowDebug, exploration=model.exploration;
     const compose=model.caseComposition;
     const ai=Object.entries(model.aiResults || {}).find(([,item])=>["running","stopping"].includes(item?.status));

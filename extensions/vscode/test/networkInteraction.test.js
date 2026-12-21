@@ -189,8 +189,12 @@ test("three in-progress rewrites survive collapse and group switches; saving or 
     assert.match(click("sceneRule","cart"),/changed-cart/);
     click("sceneRule","other");click("sceneRule","other");
     assert.match(click("sceneRule","cart"),/changed-cart/);
-    click("studio-discard");click("studio-keep");assert.match(render(),/changed-cart/);
-    click("studio-discard");click("studio-discard-confirm");
+    const cancelled=click("studio-discard");
+    assert.doesNotMatch(cancelled,/changed-cart|studio-continue|studio-keep|studio-discard-confirm/);
+    assert.match(cancelled,/data-net="undoCancel"/);
+    assert.match(click("undoCancel"),/changed-cart/);
+    click("studio-discard");
+    assert.equal(messages.length,0);
     assert.doesNotMatch(click("sceneRule","cart"),/changed-cart/);
     assert.match(click("sceneRule","other"),/changed-other/);
     click("studio-apply");await host.handle(messages.pop());render();

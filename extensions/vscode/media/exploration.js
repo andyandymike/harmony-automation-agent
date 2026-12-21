@@ -1,5 +1,6 @@
 import { tabList, tabPanels } from "./ui/tabs.js";
 import { actionButton } from "./ui/controls.js";
+import { itemMenu } from "./ui/itemActions.js";
 import {ListSelection} from "./ui/listSelection.js";
 import {guidedActivity, guidedComparison, guidedOutcome} from "./explorationRoutes.js";
 
@@ -119,7 +120,7 @@ function flowControls(model,t) {
     return `<section class="x-flow" data-flow-id="${h(flow?.id)}">${picker}
         ${model.explorationSourceIssue ? `<p class="x-source-issue" role="status">${h(model.explorationSourceIssue)} ${flow ? h(format(t.xSetupRetained,{name:flow.name})) : ""}</p>` : ""}
         ${flow?.blockedReason ? `<p class="x-source-issue" id="x-flow-blocked" role="status">${h(flow.blockedReason)}</p>` : ""}
-        ${model.explorationWorking ? `<div class="toolbar"><p class="muted" role="status">${h(model.explorationStopping ? t.xStopping : t.xBusyPrepare)}</p>${action("stopDraft",t.xStopDraft,{disabled:model.explorationStopping})}</div>` : ""}
+        ${model.explorationWorking ? `<p class="muted" role="status">${h(model.explorationStopping ? t.xStopping : t.xBusyPrepare)}</p>` : ""}
         ${forkPositions(flow,t,busy)}${!flow?.missingFile && (flow?.blockedReason || flow?.checkpoints.some(p=>p.blockedReason)) && cases.some(entry=>entry.uri===flow.sourceUri) ?
             actionButton(t.xOpenSourceCase,{quiet:true,disabled:busy || model.draft || model.caseReview,attrs:{"data-x":"openSourceCase","data-id":flow.sourceUri}}) : ""}
         ${flow?.externalScenario ? `<p class="x-note">${h(t.xSetupBinding)}</p>` : ""}</section>`;
@@ -236,6 +237,11 @@ function findings(model,t,language) {
         const check=findingSelection.checkbox(item.id,w("Select ","选择 ")+item.title);
         const row=findingSelection.row(item.id);
         const preview=check && findingSelection.previewId===item.id;
+        const saveCase=!model.draft && !model.caseReview && model.explorationCaseRoutes?.findingIds?.includes(item.id);
+        const more=(saveCase && report.mode!=="flow" && model.cases?.some(c=>c.editable) ?
+            action("insertFinding",t.xInsertCase,{disabled:busy,attrs}) : "") +
+            (item.plan ? action("save",report.mockScenario ? t.xSaveWithGroup : t.xSave,{disabled:busy || model.draft || model.caseReview,attrs}) : "") +
+            (item.kind==="review" ? action("triage",ignored ? t.xReopen : t.xIgnore,{disabled:busy,attrs}) : "");
         const card=`<details class="x-finding" id="x-finding-${check ? "pick-" : ""}${i}" data-finding-id="${h(item.id)}"${check ? "" : row}${preview ? " open" : ""} data-item-actions="finding"
             data-item-label="${h(item.title)}"><summary${check ? " data-selection-hit" : ""}><span class="x-kind" data-kind="${h(ignored ? "ignored" : item.kind)}">${h(ignored ? t.xIgnored : status(item.kind,t))}</span>
             <strong>${h(item.title)}</strong></summary><div class="x-finding-detail" data-selection-ignore data-selection-detail><dl class="x-pairs">
@@ -245,14 +251,13 @@ function findings(model,t,language) {
             ${receipt ? `<div class="toolbar">${frameButtons(step.id,receipt,receiptIndex,t,busy)}</div>` : ""}
             ${evidence ? `<div class="x-finding-evidence">${frameEvidence(evidence,t)}</div>` : ""}
             ${item.kind === "failure" ? retests(item,t,model) : ""}
-            ${item.kind === "review" ? `<label class="x-note-editor">${h(t.xNote)}<textarea id="x-note-${i}" rows="2" data-x-note="${h(item.id)}"${off(busy)}>${h(findingNotes.get(item.id) ?? item.note ?? "")}</textarea></label>
-                <div class="toolbar">${action("note",t.xSaveNote,{disabled:busy,attrs})}${action("triage",ignored ? t.xReopen : t.xIgnore,{disabled:busy,attrs})}</div>` : ""}
+            ${item.kind === "review" ? `<label class="x-note-editor">${h(t.xNote)}<textarea id="x-note-${i}" rows="2" data-x-note="${h(item.id)}"${off(busy)}>${h(findingNotes.get(item.id) ?? item.note ?? "")}</textarea></label>` : ""}
             <div class="toolbar">
+            ${item.kind==="review" ? action("note",t.xSaveNote,{disabled:busy,attrs:{...attrs,"aria-keyshortcuts":"Control+Enter Meta+Enter"}}) : ""}
             ${step ? action("traceStep",t.xInspectTrace,{attrs:{"data-id":step.id}}) : ""}
             ${item.canRecheck ? action("recheck",item.pendingRetest ? t.xRecoverRecheck : t.xRecheck,{disabled:!canAct,attrs}) : ""}
-            ${!model.draft && !model.caseReview && model.explorationCaseRoutes?.findingIds?.includes(item.id) ? action("caseFinding",report.mode==="flow" ? t.xRouteSave : t.xSaveCase,{disabled:busy,attrs})+
-                (report.mode!=="flow" && model.cases?.some(c=>c.editable)?action("insertFinding",t.xInsertCase,{disabled:busy,attrs}):"") : ""}
-            ${item.plan ? action("save",report.mockScenario ? t.xSaveWithGroup : t.xSave,{disabled:busy || model.draft || model.caseReview,attrs}) : ""}</div></div></details>`;
+            ${saveCase ? action("caseFinding",report.mode==="flow" ? t.xRouteSave : t.xSaveCase,{disabled:busy,attrs}) : ""}
+            ${itemMenu(w("More finding actions","更多发现操作"),more,busy)}</div></div></details>`;
         return check ? `<div class="x-finding-selection"${row}>${check}${card}</div>` : card;
     }).join("");
 }
@@ -369,10 +374,14 @@ function reportView(model,t,exportClip,language) {
     const canSave=!model.draft && !model.caseReview;
     const deviceHelp=!connected && (paused || r.findings.some(item=>item.canRecheck));
     const stopping={disabled:model.explorationStopping};
-    const actions=model.explorationRetest ? action("stop",t.xStopRecheck,stopping) :
+    const saveMain=canSave && !guided && model.explorationCaseRoutes?.main && !running && !model.explorationRetest;
+    const mainActions=saveMain ? action("caseMain",t.xSavePathCase,{primary:!paused,disabled:model.busy}) +
+        (model.cases?.some(c=>c.editable) ? itemMenu(t.xInsertCase,action("insertMain",t.xInsertCase,{disabled:model.busy}),model.busy) : "") : "";
+    const actions=model.explorationWorking && !model.activeRun && !model.flowDebug ? "" :
+        model.explorationRetest ? action("stop",t.xStopRecheck,stopping) :
         running ? action("pause",t.xPause,stopping) + action("stop",t.xStop,stopping) : paused ?
         action("resume",t.xResume,{primary:true,disabled:!connected || model.busy || model.draft}) + action("stop",t.xStop,{disabled:model.busy}) :
-        action("new",t.xNew,{primary:!guided,disabled:model.busy});
+        action("new",t.xNew,{primary:!guided && !saveMain,disabled:model.busy});
     const sections = [["coverage",t.xCoverage],["findings",t.xFindings+" · "+r.findings.length],["trace",t.xTrace]];
     if (guided) sections.unshift(["routes",r.routeMode==="fork" ? t.xForkRoutes : t.xRouteComparison]);
     const tabs = {
@@ -387,8 +396,7 @@ function reportView(model,t,exportClip,language) {
         <h1>${h((guided && r.source) || r.goal || (running || paused ? t.xExplore : t.xReport))}</h1>
         ${guided && r.source && r.goal && r.source!==r.goal ? `<p>${h(r.goal)}</p>` : ""}
         ${r.sourceDigest ? `<small>${h(t.xVersion)} · ${h(r.sourceDigest.slice(0,8))}</small>` : ""}</div>
-        <div class="toolbar">${canSave && !guided && model.explorationCaseRoutes?.main && !running ? action("caseMain",t.xSavePathCase,{disabled:model.busy})+
-            (model.cases?.some(c=>c.editable)?action("insertMain",t.xInsertCase,{disabled:model.busy}):"") : ""}${actions}
+        <div class="toolbar" data-item-actions="exploration-report">${mainActions}${actions}
             ${guided && r.sourceCase?.uri && !running && !paused ? action("viewSourceCase",t.xRouteSource,{disabled:model.busy || !canSave}) : ""}
             ${deviceHelp ? `<small>${h(model.deviceDisconnected ? t.xReconnect : t.xResumeDevice)}</small>` : ""}</div></header>
         ${sessionReadout(r,t,outcome,explainStop ? reason : "")}
@@ -422,7 +430,6 @@ export function exploreClick(el, model, send, render, t) {
     if (x==="reload") send({type:"explorationFlow",source:"reload",flowId:setup.flowId});
     if (x==="returnToTests") send({type:"workspaceTab",view:"recordings"});
     if (x==="openSourceCase") send({type:"explorationOpenSourceCase",uri:id});
-    if (x==="stopDraft") send({type:"explorationStop"});
     if (x==="update") send({type:"explorationFlow",source:"json",planJson:setup.planJson,name:model.explorationFlow?.name});
     if (x==="start" && !disabledReason(model,t)) {
         const form=el.form;

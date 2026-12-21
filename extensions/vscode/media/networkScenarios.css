@@ -1,7 +1,7 @@
 .net-view .sc-overview, .net-view .sc-editor {max-width: 960px; margin: 0; padding: 22px 0; min-width: 0;}
 .sc-workspace {display:grid; grid-template-columns:minmax(185px,23%) minmax(0,1fr); column-gap:clamp(16px,2.4vw,36px); align-items:start;}
 .sc-shelf {min-width:0; margin-block:22px; padding-inline-end:16px; border-inline-end:1px solid var(--line);}
-.sc-shelf header {display:flex; gap:6px; align-items:center; justify-content:space-between;}
+.sc-shelf header {display:flex; flex-wrap:wrap; gap:6px; align-items:center; justify-content:space-between;}
 #workbench .sc-shelf h2 {font-size:15px;}
 .sc-shelf ul {list-style:none; padding:0; margin:10px 0; max-height:52vh; overflow:auto;}
 .sc-shelf .sc-library-item {width:100%; min-width:0; padding:8px 10px; border:0; border-inline-start:2px solid transparent; display:grid; gap:2px; text-align:start; color:var(--ink); background:transparent;}
@@ -17,7 +17,7 @@
 #sc-management summary {cursor:pointer; padding:3px; color:var(--muted);}
 #sc-management > div {display:flex; gap:5px; flex-wrap:wrap; margin-block:6px;}
 .ne-step [aria-invalid=true] {outline:2px solid var(--bad);}
-@container network (max-width:730px) {
+@container network (max-width:860px) {
     .sc-workspace {grid-template-columns:minmax(0,1fr);gap:0;}
     .sc-shelf {padding:0 0 11px; margin:14px 0 0; border-inline-end:0; border-bottom:1px solid var(--line);}
     .sc-shelf ul {display:flex; gap:5px; overflow:auto; margin-block:7px;}
@@ -68,7 +68,7 @@
 .ne-step-head {display:flex;align-items:center;gap:6px;margin-bottom:9px;}
 #workbench .ne-step-head h3 {margin:0;flex:1;}
 .sc-match code {font:13px var(--mono);}
-.sc-test-action {display:grid;justify-items:start;gap:3px;}
+.sc-test-action {display:grid;justify-items:start;gap:3px;max-width:min(20rem,100%);}
 .sc-response-preview {font-size:12px;min-width:0;}
 .sc-rule-effects { display:grid; grid-template-columns:auto minmax(0,1fr); gap:4px 10px; margin:6px 0 0; font-size:12px; overflow-wrap:anywhere; }
 .sc-rule-effects dt { color:var(--muted); }
@@ -89,9 +89,9 @@
 .net-view .sc-rule-picker label {flex:1;min-width:min(100%,13rem);margin:0;}
 .net-view .sc-rule-picker select {width:100%;}
 .net-view .sc-caption[for=net-draft] {display:block;margin:8px 0 4px;}
-.net-view .sc-commit {margin-top:16px; padding-top:12px;border-top:1px solid var(--line);}
+.net-view .sc-commit {justify-content:flex-end; margin-top:16px; padding-top:12px;border-top:1px solid var(--line);}
 .net-view .vscode-button {width:auto;max-width:100%;}
-@container network (max-width:460px) {
+@container network (max-width:640px) {
     .net-view .sc-overview, .net-view .sc-editor {padding-block:14px;}
     .net-view .sc-rule {grid-template-columns:1.25rem minmax(0,1fr);}
     .sc-rule>.sc-rule-actions {grid-column:2;}

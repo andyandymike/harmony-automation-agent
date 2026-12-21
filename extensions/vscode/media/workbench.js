@@ -13,7 +13,7 @@ import {compositionStepMenu, caseStepMenuItems, caseForkStepMenu, casePositionMe
     compositionClick, compositionInput, compositionKeydown} from "./caseComposition.js";
 import {InlineCaseInsertion} from "./caseInsert.js";
 import { failureView } from "./caseFailure.js";
-import { networkView, networkClick, networkInput, networkOrder, requestMenuItems, requestFieldMenuItems, ruleGroupMenuItems } from "./networkView.js";
+import { networkView, networkClick, networkInput, networkOrder, networkEditorKeydown, requestMenuItems, requestFieldMenuItems, ruleGroupMenuItems } from "./networkView.js";
 import { trafficKeydown } from "./networkTraffic.js";
 import { tabKeydown, tabList } from "./ui/tabs.js";
 import { restoreDisclosures } from "./ui/disclosures.js";
@@ -71,7 +71,7 @@ const caseRunners = new Map();
 const runWithoutRuleGroup = new Set();
 const recordedSelection = new ListSelection("recorded-steps");
 const locatorSelection = new ListSelection("element-locators");
-const selection = { ref: "", filter: "", start: "", goal: "", property: "visible", expected: "", visible: true, checksOpen: false, confirmDiscard: false };
+const selection = { ref: "", filter: "", start: "", goal: "", property: "visible", expected: "", visible: true, checksOpen: false, recordingName: undefined };
 const entities = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 const h = value => String(value ?? "").replace(/[&<>"']/g, character => entities[character]);
 const status = value => t[value] || value || "—";
@@ -306,7 +306,7 @@ function topBar() {
         ${button(t.selectProjectRuntime + (model.runtimeName ? " · " + model.runtimeName : ""), "projectRuntime")}
         ${button(t.stationAiSettings, "aiSettings")}${copilotModelButton(model,t,true)}
         ${button(t.loadSettings, "settings")}${deviceActions}</div></details></div></div>
-        ${stationActivity(model,word)}`;
+        ${stationActivity(model,word,{previewHidden})}`;
 }
 
 function stepInfo(step) {
@@ -376,8 +376,6 @@ function recordingStage() {
     const previewControls = draft.location === "preview" && draft.stepFormat === "controls";
     const n = draft.steps.length;
     const count = t.counter.replace("{n}", n);
-    const finish = button(t.finish, "stopRecord", { primary: true });
-    const tools = finish + button(n ? t.discard : t.cancelEmpty, "askDiscard");
     const last = draft.steps.at(-1);
     const logHeading = last ? "h2" : "h1";
     const info = last && stepInfo(last);
@@ -390,18 +388,27 @@ function recordingStage() {
     if (Number.isFinite(last?.delayMs)) facts.push([word("Replay delay","回放间隔"),last.delayMs+" ms"]);
     return `<div class="rec-stage"><header class="stage-head">
         <div class="record-status"><i aria-hidden="true"></i><strong>${h(t.recording)}</strong><span>${recordingDimensions(draft)}</span></div>
-        <div class="toolbar">${tools}</div></header>
+        </header>
         ${last ? `<section class="rec-latest" aria-live="polite"><small>${word("Latest step","最新步骤")}</small>
             <div class="rec-current"><span>${String(n).padStart(2,"0")}</span><h1>${h(info.title)}</h1></div>
             ${facts.length ? `<dl class="rec-facts">${facts.map(([label,value])=>`<div><dt>${h(label)}</dt><dd><code>${h(value)}</code></dd></div>`).join("")}</dl>` : ""}</section>` : ""}
         <div class="${previewControls ? 'record-layout' : 'gesture-layout'}">
         ${previewControls ? `<section class="control-section"><div class="section-header"><h2>${t.controls}</h2>
-            <div class="toolbar">${button(t.phoneBack, "action", { off: !model.page, attrs: {"data-command":"back"} })}
+            <div class="toolbar">${previewHidden ? button(t.phoneBack, "action", { off: !model.page, attrs: {"data-command":"back"} }) : ""}
             ${button(model.page ? t.refreshPage : t.checkDevice, "observe")}</div></div>
             ${model.page ? `<input type="search" id="control-filter" value="${h(selection.filter)}" aria-label="${t.searchControls}" placeholder="${t.searchControls}">
-                <div id="record-controls">${recordableControls()}</div>` : `<p class="list-placeholder">${t.checkDevice}</p>`}</section>` : ""}
+                <div id="record-controls">${recordableControls()}</div>` : ""}</section>` : ""}
         <section class="log-section" aria-label="${h(count)}"><div class="rec-log-head"><${logHeading}>${word("Action log","操作记录")}</${logHeading}><small>${h(count)}</small></div><div id="live-step-log">${recordedList(draft, false)}</div>
             ${draft.location === "phone" ? `<small class="native-note">${t.scopedPhone}</small>` : ""}</section></div></div>`;
+}
+
+function defaultRecordingName(draft) {
+    const now = new Date();
+    const digits = n => String(n).padStart(2,"0");
+    const date = [now.getFullYear(),now.getMonth()+1,now.getDate()].map(digits).join("");
+    const time = [now.getHours(),now.getMinutes(),now.getSeconds()].map(digits).join("");
+    const prefix = draft.originAI ? word("AI exploration","AI 探索") : word("Recording","录制用例");
+    return `${prefix} ${date}-${time}`;
 }
 
 function reviewRecording(draft) {
@@ -414,13 +421,23 @@ function reviewRecording(draft) {
     const undo=draft.removedSteps?.length ? button(word("Undo deletion","撤销删除"),"undoRecordedRemoval",
         {attrs:{"data-revision":revision}}) : "";
     if (!draft.steps.length) return `<section class="record-home"><p class="kicker">${dimensions}</p><h1>${t.reviewTitle}</h1>
-        <p class="guide-copy">${coordinates || draft.location === "phone" ? t.reviewEmpty : t.reviewEmptyControls}</p>
-        ${undo}${button(t.startAgain, "discardRecord", { primary: true })}</section>`;
+        <p class="guide-copy">${undo ? word("All steps were removed. Undo to restore them.","已移除所有步骤，可撤销删除来恢复。") :
+            coordinates || draft.location === "phone" ? t.reviewEmpty : t.reviewEmptyControls}</p>
+        ${undo}${button(undo ? t.discard : t.startAgain, "discardRecord", { primary: !undo })}</section>`;
     const unsupported = draft.steps.some(step => step.input?.kind === "unsupported");
     const hasCoordinates = draft.steps.some(step => step.command === "deviceGesture");
-    return `<section class="review-stage"><header class="stage-head"><div><p class="kicker">${dimensions}</p><h1>${t.reviewTitle}</h1>
-        <p class="guide-copy">${t.reviewHint}</p></div><div class="toolbar">${button(word("Save as test case","保存为测试用例"), "caseReview", {primary:true,off:unsupported})}${button(t.saveRecording, "savePlan", {off:unsupported})}${button(t.discard, "askDiscard")}</div></header>
-        <div class="review-body"><section><h2>${h(t.counter.replace("{n}", draft.steps.length))}</h2>${tools}${undo}${recordedList(draft,true)}</section>
+    selection.recordingName ??= defaultRecordingName(draft);
+    const more = button(word("Edit case…","编辑用例…"),"caseReview",{off:unsupported}) +
+        button(word("Save as JSON…","另存为 JSON…"),"savePlan",{off:unsupported}) + button(t.discard+"…","discardRecord");
+    return `<section class="review-stage"><header class="stage-head"><p class="kicker">${dimensions}</p><h1>${t.reviewTitle}</h1>
+        <div class="toolbar recording-save" data-item-actions="recording">
+          <label for="recording-name">${word("Case name","用例名称")}</label>
+          <input id="recording-name" maxlength="70" value="${h(selection.recordingName)}" ${model.busy ? "disabled" : ""}>
+          ${button(word("Save case","保存用例"),"saveRecordingCase",{primary:true,off:unsupported,
+            attrs:{id:"recording-save-case","aria-keyshortcuts":"Control+S Meta+S"}})}
+          ${itemMenu(word("More recording actions","更多录制操作"),more,model.busy)}
+        </div><p class="guide-copy">${t.reviewHint}</p></header>
+        <div class="review-body"><section><div class="section-header"><h2>${h(t.counter.replace("{n}", draft.steps.length))}</h2><div class="toolbar">${undo}${tools}</div></div>${recordedList(draft,true)}</section>
         <div>${hasCoordinates ? `<p class="setup-note">${unsupported ? t.unsupportedHint : t.phoneScreenHint}</p>` : ""}
         ${coordinates ? "" : checksForm(draft)}
         </div></div></section>`;
@@ -436,7 +453,7 @@ function checksForm(draft) {
             <option value="text" ${selection.property === "text" ? "selected" : ""}>${t.text}</option></select></label>
         <label>${t.expected}${selection.property === "text" ? `<input id="expected-value" data-field="expected" value="${h(selection.expected)}">` :
         `<select data-field="visible"><option value="true" ${selection.visible ? "selected" : ""}>${t.yes}</option><option value="false" ${selection.visible ? "" : "selected"}>${t.no}</option></select>`}</label>`}
-        </details>${draft.end?.length ? inlineAI("check", t.stationAiCheck, model.aiResults?.check) : ""}</div>`;
+        ${draft.end?.length ? inlineAI("check", t.stationAiCheck, model.aiResults?.check) : ""}</details></div>`;
 }
 
 const aiWorking = result => ["running","stopping"].includes(result?.status);
@@ -664,7 +681,8 @@ function caseWorkspace() {
     return `<section class="plan-sheet case-detail-sheet"><header class="case-detail-head">
         <div class="case-heading"><h1>${model.caseDefinitions ? caseEditValue(title,"name") : h(title)}</h1>
             ${headingNote ? `<small>${h(headingNote)}</small>` : ""}</div>
-        <div class="case-header-actions">${runnerSelect}${exploreDraft || runButton}${save}${menu}</div></header>
+        ${(running && model.activeRun?.id===run.entry.id) || (model.flowDebug && model.flowDebug.planUri===model.plan.uri) ? "" :
+            `<div class="case-header-actions">${runnerSelect}${exploreDraft || runButton}${save}${menu}</div>`}</header>
         ${casePendingNotice(pending,language)}
         ${model.caseDefinitions ? caseFeedbackView(model.caseBdd,caseEditValue(model.caseBdd?.editNote ? word("Edit feedback","编辑意见") :
             word("Case feedback","用例修改意见"),"caseFeedback"),word) : ""}
@@ -996,9 +1014,7 @@ function render() {
     if (surface.startsWith("exploration")) panel = explorationView(model,t,
         step => evidenceExport(model,language,"exploration",step),language);
     if (surface === "case-review") panel = caseReviewView(model,language);
-    const confirm = selected === "recordings" && selection.confirmDiscard && model.draft ? `<div class="confirm-discard" role="group" aria-label="${h(t.discardAsk)}">
-        <strong>${h(t.discardAsk)}</strong>${button(t.keep, "keepDraft", { primary: true })}${button(t.discard, "discardRecord")}</div>` : "";
-    const detail = toolBack(surface) + confirm + panel;
+    const detail = toolBack(surface) + panel;
     const html = selected === "recordings" && !areaTask ? `<div class="test-layout">${caseLibraryView(model,language,previewLibraryCase,Boolean(pendingLibraryPreview))}
         <div class="test-detail">${detail}</div></div>` : detail;
     const libraryContext = JSON.stringify([surface,model.device]);
@@ -1148,7 +1164,7 @@ function receiveMessage(message) {
         replacementCleared=Boolean(sameInspector && page && value && !replacements.size);
     }
     if (!message.state.draft) {
-        selection.confirmDiscard = false;
+        selection.recordingName = undefined;
         recordedSelection.reset();
     }
     const closedCaseEditor = model?.caseReview?.edit && !message.state.caseReview;
@@ -1331,19 +1347,6 @@ function handleClick(event) {
         render();
         return;
     }
-    if (type === "keepDraft") {
-        selection.confirmDiscard = false;
-        render();
-        return;
-    } else if (type === "askDiscard") {
-        if (model.draft.steps.length) {
-            selection.confirmDiscard = true;
-            render();
-            root.querySelector('[data-type="keepDraft"]')?.focus();
-            return;
-        }
-        type = "discardRecord";
-    }
     const menu = control.closest(".station-settings, #case-tools");
     if (menu) {
         menu.open = false;
@@ -1368,7 +1371,9 @@ function handleClick(event) {
             ...(control.dataset.checkpoint!==undefined && {checkpoint:Number(control.dataset.checkpoint)})}),
         ...(["run","caseRun"].includes(type) && runWithoutRuleGroup.delete(model.plan?.uri) && {skipRuleGroup:true}),
         ...(["removeStep","undoRecordedRemoval"].includes(type) && {revision:Number(control.dataset.revision)}),
-        ...(type === "caseSave" && {name:model.caseReview?.name}),
+        ...(type === "caseSave" && {name:model.caseReview?.name,revision:model.caseReview?.revision}),
+        ...(["caseReview","saveRecordingCase"].includes(type) && model.draft &&
+            {recordingName:selection.recordingName,revision:model.draft.stepRevision || 0}),
         ref: target || selection.ref,
         frameId: model.page?.frameId,
         text: (control.closest(".control-line")?.querySelector("[data-replacement]") || document.getElementById("replacement"))?.value,
@@ -1400,7 +1405,7 @@ bindItemMenus(root,owner=>{
     if (owner.dataset.itemActions==="rule-group") return ruleGroupMenuItems(owner,model,language,sendWorkbench,render);
     if (owner.dataset.itemActions==="element") return elementMenuItems(owner.dataset.ref);
     if (owner.dataset.itemActions==="finding")
-        return menuItems(owner.querySelectorAll("[data-x=traceStep], [data-x=caseFinding], [data-x=save], [data-x=triage]"));
+        return menuItems(owner.querySelectorAll("[data-x=traceStep], [data-x=caseFinding]"));
     return [];
 },(owner,buttons)=>owner.hasAttribute("data-case-step") ? caseStepMenuItems(buttons,word) : undefined,
 slot=>casePositionMenuItems(slot,model,word,message=>{
@@ -1435,12 +1440,29 @@ root.addEventListener("invalid", event => {
 root.addEventListener("submit", event => {
     if (repairSubmit(event,sendWorkbench)) return;
     caseEditorSubmit(event,model,message=>{
-        if (message.area==="stepDetails") appliedStepFocus={id:message.id,revision:message.revision,path:message.path};
+        if (message.area==="stepDetails" && !message.saveCase) appliedStepFocus={id:message.id,revision:message.revision,path:message.path};
         sendWorkbench(message);
     });
 });
 root.addEventListener("keydown",compositionKeydown);
 root.addEventListener("keydown", event => {
+    if (event.defaultPrevented || event.isComposing || event.keyCode===229) return;
+    if (model?.tool==="network" && networkEditorKeydown(event)) return;
+    if (event.key==="Enter" && (event.ctrlKey || event.metaKey) && event.target.matches("[data-x-note]")) {
+        event.preventDefault();
+        if (!event.repeat) event.target.closest(".x-finding")?.querySelector('[data-x="note"]')?.click();
+        return;
+    }
+    if (event.target.id==="recording-name" && event.key==="Enter") {
+        event.preventDefault();
+        if (!event.repeat) document.getElementById("recording-save-case")?.click();
+        return;
+    }
+    if (event.key==="Escape" && document.getElementById("bdd-continue")) {
+        event.preventDefault();
+        if (!event.repeat) document.getElementById("bdd-continue").click();
+        return;
+    }
     if (event.key==="Enter" && (event.ctrlKey || event.metaKey) && !event.isComposing &&
         event.target.closest("#bdd-editor.case-step-details")) {
         event.preventDefault();
@@ -1449,12 +1471,22 @@ root.addEventListener("keydown", event => {
     }
     if (event.key==="Escape" && event.target.closest("#bdd-editor") && !event.isComposing) {
         event.preventDefault();
+        if (event.repeat) return;
         if (endCasePicture(model,sendWorkbench)) {
             document.getElementById("bdd-pick-screen")?.focus();
             return;
         }
         root.querySelector('#bdd-editor [data-bdd="cancel"]')?.click();
         return;
+    }
+    if (event.key==="Escape" && model?.caseReview && !root.querySelector("#bdd-editor") &&
+        !event.target.closest("input,textarea,select,details[open] summary")) {
+        const exit = root.querySelector('.case-detail-sheet [data-type="caseCancel"]');
+        if (exit) {
+            event.preventDefault();
+            if (!event.repeat) exit.click();
+            return;
+        }
     }
     if (event.key==="F2" && event.target.closest('.case-file[aria-current=true], .case-title')) {
         const title = root.querySelector(".case-title");
@@ -1482,7 +1514,21 @@ root.addEventListener("keydown", event => {
     if (tabKeydown(event) || trafficKeydown(event, render) || treeKeydown(event,root,model.busy,toggleNode)) return;
 });
 
+document.addEventListener("keydown", event => {
+    if (event.defaultPrevented || event.isComposing || event.keyCode===229 || event.altKey || event.shiftKey ||
+        !(event.ctrlKey || event.metaKey) || event.key.toLowerCase()!=="s" || model?.tool!=="recordings" ||
+        !(root.contains(event.target) || event.target===document.body)) return;
+    const save = root.querySelector("#bdd-save, #recording-save-case");
+    if (!save) return;
+    event.preventDefault();
+    if (!event.repeat) save.click();
+});
+
 root.addEventListener("input", event => {
+    if (event.target.id==="recording-name") {
+        selection.recordingName = event.target.value;
+        return;
+    }
     if (repairInput(event.target)) return;
     if (event.target.tagName!=="SELECT" && compositionInput(event.target,render)) return;
     if (caseEditorInput(event.target,model,sendWorkbench,render)) return;

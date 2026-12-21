@@ -54,13 +54,18 @@ test("each workspace tab keeps the actual task owner and independent stop contro
         assert.match(both,/A · example.app/);
         assert.match(both,/data-type="stopRun" data-id="r"/);
         assert.match(both,/data-type="networkNativeStop" data-id="n"/);
+        const local=render({nativeCapture:capture,network:{capturing:true,capture}});
+        assert.equal(local.includes('data-type="networkNativeStop"'),tool!=="network");
+        assert.match(render({nativeCapture:capture,network:{capturing:true,capture:{...capture,id:"stale"}}}),/networkNativeStop/);
         assert.doesNotMatch(both,/disabled|<checkout>/);
         assert.doesNotMatch(render({nativeCapture:{...capture,mode:"timed"}}),/networkNativeStop/);
         assert.match(render({activeRun:{...run,canStop:false,stopping:true}}),/disabled>正在停止/);
         assert.match(render({flowDebug:{status:"paused",id:"d"}}),/data-type="flowDebugStop" data-id="d"/);
         assert.match(render({explorationWorking:true,exploration:{id:"e",status:"running"}}),/data-type="explorationPause" data-id="e"/);
         assert.doesNotMatch(render({explorationWorking:true,explorationRetest:"f",exploration:{id:"e",status:"running"}}),/explorationPause/);
-        assert.match(render({recording:true,draft:{steps:[]}}),/data-type="stopRecord"/);
+        const recording={recording:true,draft:{steps:[]}};
+        assert.doesNotMatch(render(recording),/data-type="stopRecord"/);
+        assert.match(stationActivity({...state,...recording},word,{previewHidden:true}),/data-type="stopRecord"/);
         assert.match(render({aiResults:{phone:{status:"running"}}}),/data-type="cancelAI"/);
         assert.equal(render({aiResults:{phone:{status:"error"}},explorationWorking:false}),"");
     }

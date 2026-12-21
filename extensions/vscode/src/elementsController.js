@@ -2,7 +2,7 @@
 
 const { randomUUID } = require("node:crypto");
 const { pageView } = require("./model");
-const { parseLocator, selectNodes } = require("../media/elementsLocator");
+const { parseLocator, selectNodes, watchFor } = require("../media/elementsLocator");
 const properties = ["text","visible","enabled","checked","selected","focused"];
 const phoneReady = state => state.device && !state.deviceDisconnected && (!state.devices || state.devices.includes(state.device));
 
@@ -38,6 +38,7 @@ class ElementsController {
         if (this.device !== b.state.device) {
             this.device = b.state.device;
             view.watches = [];
+            this.removedWatches = view.undoUnwatch = undefined;
             this.invalidateSnapshot();
         }
         if ((b.state.tool ?? b.state.mode) !== "inspect" || !phoneReady(b.state) || !page?.elements || page === this.lastPage) return;
@@ -70,7 +71,7 @@ class ElementsController {
         const b = this.bench, v = this.vscode, state = b.state, view = this.view;
         if ((state.tool ?? state.mode) !== "inspect" || !state.device) return;
         if (["elementMode","elementSample"].includes(message.type) && !phoneReady(state)) return;
-        if (state.draft && ["elementStep","elementAssert","elementRemove","elementRemoveSelected","elementUndoRemoval","elementSave"].includes(message.type)) {
+        if (state.draft && ["elementStep","elementRemove","elementRemoveSelected","elementUndoRemoval","elementSave"].includes(message.type)) {
             const zh=/^zh/i.test(b.language);
             throw new Error(state.recording ?
                 (zh ? "正在录制。请先结束录制并处理草稿，再编辑元素流程。" : "Stop and review the recording before editing this workflow.") :
@@ -93,7 +94,18 @@ class ElementsController {
         }
         if (message.type === "elementUnwatch" || message.type === "elementUnwatchSelected") {
             const ids=new Set(message.type==="elementUnwatch" ? [message.id] : Array.isArray(message.ids) ? message.ids : []);
+            const removed=view.watches.map((watch,index)=>({watch,index})).filter(({watch})=>ids.has(watch.id));
+            if (!removed.length) return;
+            // Keep just one undo group locally. History may contain large snapshots.
+            this.removedWatches = removed;
+            view.undoUnwatch = randomUUID();
             view.watches=view.watches.filter(watch=>!ids.has(watch.id));
+            return;
+        }
+        if (message.type === "elementUndoUnwatch") {
+            if (!this.removedWatches || message.id !== view.undoUnwatch || this.device !== state.device) return;
+            for (const {watch,index} of this.removedWatches) view.watches.splice(index,0,watch);
+            this.removedWatches = view.undoUnwatch = undefined;
             return;
         }
         if (["elementRemove","elementRemoveSelected","elementUndoRemoval"].includes(message.type)) {
@@ -129,6 +141,7 @@ class ElementsController {
             Object.assign(view,{steps:[],removedSteps:undefined,stepsRevision:(view.stepsRevision || 0)+1});
             return;
         }
+        if (!["elementCopySelected","elementCopy","elementWatch","elementStep"].includes(message.type)) return;
         const page = state.page;
         if (!page?.elements || page.frameId !== message.frameId) throw new Error(b.text.stalePage);
         if (message.type === "elementCopySelected") {
@@ -149,19 +162,16 @@ class ElementsController {
         const matches = selectNodes(page.nodes,locator);
         if (!page.complete || matches.length !== 1) throw new Error(b.text.uniqueTarget);
         const node=matches[0], property=message.property, value=node.attributes[property];
-        if (message.type === "elementWatch" || message.type === "elementAssert") {
+        if (message.type === "elementWatch") {
             if (!properties.includes(property) || value == null) throw new Error(b.text.invalidObservation);
-            if (message.type === "elementWatch") {
-                if (!view.watches.some(w=>w.property === property && JSON.stringify(w.locator) === JSON.stringify(locator))) {
-                    view.watches.push({id:randomUUID(),label:node.label,locator,property,current:{state:"value",value},history:[]});
-                }
-                return;
+            if (!watchFor(view.watches,locator,property)) {
+                this.removedWatches = view.undoUnwatch = undefined;
+                view.watches.push({id:randomUUID(),label:node.label,locator,property,current:{state:"value",value},history:[]});
             }
-            view.steps.push({assert:{selector:locator,property,equals:value}});
-        } else if (message.type === "elementStep") {
-            if (!node.pressable) throw new Error(b.text.chooseElement);
-            view.steps.push({command:"press",input:{target:locator}});
-        } else return;
+            return;
+        }
+        if (!node.pressable) throw new Error(b.text.chooseElement);
+        view.steps.push({command:"press",input:{target:locator}});
         await b.context.workspaceState.update("elements.steps",view.steps);
         view.removedSteps=undefined;
         view.stepsRevision=(view.stepsRevision || 0)+1;

@@ -23,7 +23,6 @@ module.exports = {
     xPromptExample: ["Open the language menu and go back. The language should stay the same.", "打开语言菜单再返回，语言应与进入前一致。"],
     xPrepare: ["Draft flow with AI", "让 AI 拟定流程"],
     xBusyPrepare: ["Preparing the flow…", "正在准备流程…"],
-    xStopDraft: ["Stop drafting", "停止拟定"],
     xAnchors: ["Branch from", "分叉位置"],
     xCaseBeginning: ["Start of the case", "用例起点"],
     xStepPosition: ["After step {n} · {label}", "第 {n} 步后 · {label}"],

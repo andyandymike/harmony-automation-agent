@@ -5,13 +5,13 @@ import "./elementsLocator.js";
 
 const watchSelection = new ListSelection("element-watches");
 const elementStepSelection = new ListSelection("element-steps");
-const {ancestors,hitsAt,parseLocator,selectNodes,suggestLocator} = globalThis.harmonyElementLocators;
+const {ancestors,hitsAt,parseLocator,selectNodes,suggestLocator,watchFor} = globalThis.harmonyElementLocators;
 
 const escape = value => String(value ?? "").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const properties = ["text","enabled","checked","selected","visible","focused"];
 const words = {
     pick:["Pick element","选取元素"], operate:["Live phone","实时操作"], attrs:["Native attributes","原生属性"],
-    props:["Observable properties","可观察属性"], check:["Add assertion","加断言"], step:["Add press step","加入点按步骤"],
+    props:["Observable properties","可观察属性"], step:["Add press step","加入点按步骤"],
     pin:["Watch","观察"], copy:["Copy locator","复制定位器"], locator:["Locator","定位器"],
     actions:["Element actions","控件操作"],
     matches:["matches","个匹配"], matchesOne:["1 match","1 个匹配"], noMatch:["No matches in this snapshot","当前快照未匹配到控件"],
@@ -41,7 +41,7 @@ const words = {
     editingCase:["Save or exit the open case before saving this workflow.","请先保存或退出正在编辑的用例，再保存元素流程。"],
     backToCase:["Back to case","返回用例"],
     steps:["Workflow draft","流程草稿"], remove:["Remove","移除"], save:["Save workflow","保存流程"],
-    unknown:["Unavailable","未采集"], absent:["matches","个匹配"], attrsHint:["Select a control in the picture or list.","点击手机画面或从列表选择控件。"],
+    unknown:["Unavailable","未采集"], absent:["matches","个匹配"],
     busy:["Reading screen","正在读取画面"], pic:["Screen snapshot","画面快照"], copyDone:["Locator copied.","已复制定位器。"],
 };
 let model, language, render, choose;
@@ -336,7 +336,7 @@ function matchedControls() {
     const name=nodeName(node), different=node.ref!==selected.ref;
     return '<div class="el-match-head"><h2>'+w("matchedControl")+' · '+escape(name)+'</h2>'+
         (different ? btn("switchControl","switchControl",model.busy) : "")+'</div>'+
-        '<h3>'+w("props")+'</h3>'+propertyRows(node,name)+
+        propertyRows(node,name)+
         '<div class="el-step">'+(node.pressable ? '<button type="button" class="button" data-el="step"'+
             (workflowLocked()?' disabled':'')+'>'+w("step")+' · '+escape(name)+'</button>' :
             '<small class="muted">'+w("noPress")+'</small>')+'</div>';
@@ -344,12 +344,16 @@ function matchedControls() {
 function propertyRows(node,name) {
     const values=node.attributes;
     const available=properties.filter(property=>values?.[property]!=null);
-    if (!available.length) return '<p class="muted">'+escape(w("attrsHint"))+'</p>';
-    return '<dl class="el-property-rows">'+available.map(property=>{
-        const action=(label,command)=>'<button type="button" class="el-inline-action" data-el="'+command+'" data-property="'+property+'" aria-label="'+
-            escape(w(label)+" · "+name+" · "+property)+'" '+(model.busy || command==="assert" && model.draft?'disabled':'')+'>'+w(label)+'</button>';
-        return '<div><dt><code>'+property+'</code></dt><dd><code>'+escape(JSON.stringify(values[property]))+'</code>'+
-            '<span>'+action("pin","watch")+action("check","assert")+'</span></dd></div>';
+    if (!available.length) return "";
+    return '<h3 class="el-prop-title">'+w("props")+'<span>'+w("pin")+'</span></h3><dl class="el-property-rows">'+available.map(property=>{
+        const watch=watchFor(model.elements?.watches,tested.locator,property);
+        const target=escape(" · "+name+" · "+property);
+        const toggle='<button type="button" class="el-watch-toggle" id="el-watch-'+property+'" data-property="'+property+'" '+
+            (watch ? 'data-el="unwatch" data-id="'+escape(watch.id)+'"' : 'data-el="watch"')+
+            ' aria-pressed="'+Boolean(watch)+'" aria-label="'+w("pin")+target+'" title="'+w(watch?"unpin":"pin")+target+'" '+
+            (model.busy?'disabled':'')+'><svg viewBox="0 0 24 24" aria-hidden="true" width="16" height="16">'+
+            '<path d="M7 3h10m-9 0 1 7-4 4v1h14v-1l-4-4 1-7zM12 15v6"/></svg></button>';
+        return '<div><dt><code>'+property+'</code></dt><dd><code>'+escape(JSON.stringify(values[property]))+'</code>'+toggle+'</dd></div>';
     }).join("")+'</dl>';
 }
 
@@ -379,7 +383,8 @@ export function elementsFooter(onPreviewNode,inspection="") {
             (change.picture?.src?'<details id="el-snapshot-'+escape(watch.id+change.frameId)+'"><summary>'+w("saved")+'</summary><img class="el-snapshot" alt="'+w("pic")+'" src="'+escape(change.picture.src)+'"></details>':'')+'</li>').join("")+'</ol></div>' : '';
         return '<li'+watchSelection.row(watch.id)+'><div class="el-watch-head">'+
             watchSelection.checkbox(watch.id,pair("Select ","选择 ")+watch.label+" · "+watch.property)+'<strong>'+escape(watch.label)+'</strong>'+
-            (watchSelection.active ? '' : ' '+btn("unpin","unwatch",model.busy,'data-id="'+escape(watch.id)+'"'))+'</div>'+
+            (watchSelection.active ? '' : ' '+btn("unpin","unwatch",model.busy,'data-id="'+escape(watch.id)+'" aria-label="'+
+                escape(w("unpin")+" · "+watch.label+" · "+watch.property)+'"'))+'</div>'+
             '<div class="el-watch-readout" data-state="'+escape(watch.current?.state)+'"><code>'+escape(watch.locator?.id ? watch.locator.id+"."+watch.property : watch.property)+'</code><strong>'+escape(shown(watch.current))+'</strong></div>'+
             (preview ? '<div class="el-watch-locator" data-selection-detail><small>'+w("locator")+'</small> <code>'+escape(JSON.stringify(watch.locator))+'</code></div>' : '')+history+'</li>';
     }).join("");
@@ -400,7 +405,10 @@ export function elementsFooter(onPreviewNode,inspection="") {
     const undo=view.removedSteps?.length ? '<button type="button" class="button" data-el="undoRemoval"'+
         (locked ? ' disabled' : '')+'>'+pair("Undo deletion","撤销删除")+'</button>' : "";
     const hint=view.picking ? '<p>'+w("sample")+'</p>' : '<p id="el-sampling-pause" role="status">'+samplingPause()+'</p>';
-    const watchPanel=watches ? '<section class="el-group el-watch-panel"><h2>'+w("watch")+'</h2>'+hint+tools+'<ul>'+watches+'</ul></section>' : '';
+    const restore=view.undoUnwatch ? '<button type="button" class="el-inline-action" data-el="undoUnwatch" data-id="'+escape(view.undoUnwatch)+'" '+
+        (model.busy?'disabled':'')+'>'+pair("Restore removed watches","恢复已移除的观察")+'</button>' : "";
+    const watchPanel=watches || restore ? '<section class="el-group el-watch-panel"><div class="el-match-head"><h2>'+w("watch")+
+        '</h2>'+restore+'</div>'+(watches ? hint+tools+'<ul>'+watches+'</ul>' : '')+'</section>' : '';
     const caseConflict=Boolean(!model.draft && model.caseReview && steps);
     const reason=model.draft || caseConflict ? '<div class="el-draft-notice"><span role="status">'+w(caseConflict?"editingCase":model.recording?"recording":"pendingDraft")+'</span>'+
         '<button type="button" class="button" data-type="workspaceTab" data-view="recordings"'+(model.busy?' disabled':'')+'>'+
@@ -442,8 +450,9 @@ export function elementClick(button) {
         if (match) choose(match.ref);
         return true;
     }
-    if (model.draft && ["step","assert","remove","save","undoRemoval"].includes(action)) return true;
-    if (["step","assert","watch"].includes(action) && !validNode()) return true;
+    if (!["copy","step","watch","unwatch","undoUnwatch","remove","save","undoRemoval"].includes(action)) return true;
+    if (model.draft && ["step","remove","save","undoRemoval"].includes(action)) return true;
+    if (["step","watch"].includes(action) && !validNode()) return true;
     const type="element"+action[0].toUpperCase()+action.slice(1);
     send(type,{frameId:model.page?.frameId,locator:tested.locator,property:button.dataset.property,
         id:button.dataset.id,index:Number(button.dataset.index),...(action==="undoRemoval" && {revision:model.elements?.stepsRevision || 0})});

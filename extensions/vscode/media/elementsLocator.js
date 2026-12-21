@@ -19,6 +19,13 @@ function parseLocator(input) {
     return parsed;
 }
 
+// Locators are parsed before use. Reordering their JSON fields does not change a watch.
+const locatorKeys = [...fields, "within"];
+function watchFor(watches, locator, property) {
+    const key = JSON.stringify(locator,locatorKeys);
+    return watches?.find(watch=>watch.property === property && JSON.stringify(watch.locator,locatorKeys) === key);
+}
+
 function selectNodes(nodes, locator) {
     const {within, ...tests} = locator;
     const predicates = Object.entries(tests);
@@ -71,6 +78,6 @@ function hitsAt(nodes, point) {
 }
 
 // Shared by the extension host (CommonJS) and the sandboxed webview (module).
-const elementLocators = {parseLocator, selectNodes, ancestors, suggestLocator, hitsAt};
+const elementLocators = {parseLocator, selectNodes, ancestors, suggestLocator, hitsAt, watchFor};
 if (typeof module === "object" && module.exports) module.exports = elementLocators;
 else globalThis.harmonyElementLocators = elementLocators;

@@ -119,7 +119,10 @@ class CaseAuthoring {
             if (plan.steps.some(step=>step.input?.kind === "unsupported"))
                 throw new Error(this.words("Remove unsupported gestures before saving a case.", "请先移除无法回放的手势，再保存用例。"));
             const source = draft.originAI ? "exploration" : "recording";
-            const name = draft.originAI ? this.words("AI exploration","AI 探索") : this.words("Recording","录制用例");
+            const name = message.recordingName === undefined ?
+                (draft.originAI ? this.words("AI exploration","AI 探索") : this.words("Recording","录制用例")) :
+                (typeof message.recordingName === "string" ? message.recordingName.trim() : "");
+            if (!safeCaseName(name)) throw new Error(this.words("Enter a valid case name of up to 70 characters.","请输入不超过 70 个字符的有效用例名称。"));
             this.begin({source, origin:{outcome:"observed"}, plan, name, purpose:draft.goal,
                 stepEvidence:Object.fromEntries(draft.steps.map((step,i)=>[`steps[${i}]`,{...step.evidence,control:step.label}])),
                 recording:draft, nodes:side=>side==="start"?draft.start:draft.end});
@@ -228,7 +231,8 @@ class CaseAuthoring {
         }
         this.candidate = {...candidate,plan,presentation,
             group:candidate.group && structuredClone(candidate.group),
-            id:randomUUID(), revision:0, targets:{}, originalName:candidate.name, name:candidate.edit ? candidate.name : suggestedName(candidate.name),
+            id:randomUUID(), revision:0, targets:{}, originalName:candidate.name,
+            name:candidate.edit || candidate.recording ? candidate.name : suggestedName(candidate.name),
             previousTool:state.tool};
         state.tool = "recordings";
         this.update();
@@ -507,10 +511,19 @@ class CaseAuthoring {
         };
     }
 
-    async edit({id, revision, area, path, index, property, expected, name, role, add, text, saveName, note, explore, fromFailure,
+    async edit({id, revision, area, path, index, property, expected, name, role, add, text, saveCase, note, explore, fromFailure,
         descriptionText:description,operationArea,...target}) {
         const c = this.candidate;
         if (!c || c.id !== id || c.revision !== revision || c.uri) return;
+        // Only validated edits call finish. Keep the revised draft on a cancelled
+        // folder chooser or a failed write so retrying never applies an insertion twice.
+        const finish = () => {
+            c.revision++;
+            this.update();
+            if (saveCase !== true || explore) return;
+            if (c.edit && !this.bench.state.caseReview.dirty) return this.cancel(true);
+            return this.save({id,revision:c.revision,name:c.name});
+        };
         let finishDetails;
         if (area==="stepDetails") {
             const row=selectedStepLocations(c.plan,[path])?.[0];
@@ -518,9 +531,7 @@ class CaseAuthoring {
             finishDetails=this.stepDetails(c,row,{name,role,description,group:target.group});
             if (!operationArea) {
                 finishDetails();
-                c.revision++;
-                this.update();
-                return;
+                return finish();
             }
             if (row.boundary) {
                 if (operationArea!=="stepCheck" && operationArea!==(row.list===c.plan.preconditions ? "start" : "goal")) return;
@@ -549,11 +560,12 @@ class CaseAuthoring {
                     }
                 }
             }
-            if (value) owner.editNote=value;
-            else delete owner.editNote;
-            c.added = true;
-            c.revision++;
-            this.update();
+            if (value !== descriptionText(owner.editNote)) {
+                if (value) owner.editNote=value;
+                else delete owner.editNote;
+                c.added = true;
+            }
+            await finish();
             if (explore && value) await this.bench.composition.show({id:c.id,revision:c.revision,
                 action:area==="caseFeedback" ? "reviseCase" : "reviseStep",path});
             return;
@@ -617,12 +629,7 @@ class CaseAuthoring {
             c.added = true;
         } else return;
         finishDetails?.();
-        c.revision++;
-        this.update();
-        if (area === "name" && saveName && c.edit && !c.added && !c.reordered && !c.presentationChanged) {
-            if (c.name === c.originalName) this.cancel(true);
-            else await this.save({id,name:c.name});
-        }
+        return finish();
     }
 
     async moveStep({id, revision, uri, digest, from, to, timeline}) {
@@ -840,9 +847,10 @@ class CaseAuthoring {
         this.update();
     }
 
-    async save({id, name: formName}) {
+    async save({id, revision, name: formName}) {
         const c = this.candidate, b = this.bench, v = this.vscode;
-        if (!c || c.id !== id || !c.plan.steps.length && !descriptionText(c.plan.editNote)) return;
+        if (!c || c.id !== id || (revision !== undefined && c.revision !== revision) ||
+            !c.plan.steps.length && !descriptionText(c.plan.editNote)) return;
         this.stopOrganizing(id);
         const w = (en,zh)=>this.words(en,zh);
         const presentation = storePresentation(c.plan,c.presentation);

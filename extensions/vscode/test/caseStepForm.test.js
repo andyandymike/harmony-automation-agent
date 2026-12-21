@@ -1,6 +1,9 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const fs = require("node:fs/promises");
+const os = require("node:os");
+const path = require("node:path");
 const test = require("node:test");
 const loadWebview = require("../test-support/loadWebview");
 const {caseDefinitions,CaseAuthoring} = require("../src/caseAuthoring");
@@ -25,7 +28,25 @@ async function caseEditor(t) {
         open:args=>view.openCaseEditor(args,model,send,render),
         click:dataset=>view.caseEditorClick({dataset},model,send,render),
         input:(key,value)=>view.caseEditorInput({dataset:{bddField:key},type:"text",value},model,send,render),
-        submit:()=>view.caseEditorSubmit({target:{hasAttribute:()=>true},preventDefault(){}},model,send)};
+        submit:name=>view.caseEditorSubmit({submitter:{name},target:{hasAttribute:()=>true},preventDefault(){}},model,send)};
+}
+
+async function caseFiles(t,{author,bench}) {
+    const folder=await fs.mkdtemp(path.join(os.tmpdir(),"harmony-case-form-"));
+    t.after(()=>fs.rm(folder,{force:true,recursive:true}));
+    const file=fsPath=>({fsPath,scheme:"file",toString:()=>fsPath});
+    const saved={folder,dialogs:0};
+    Object.assign(author.vscode,{Uri:{file},workspace:{},window:{
+        showOpenDialog:async()=>{saved.dialogs++;return [file(folder)];},
+        showInputBox:async()=>assert.fail("A known case name should only be entered once"),
+    }});
+    bench.caseLibrary={
+        updateMetadata:async(uri,changes)=>{saved.changes=changes;},
+        add:async(uri,{name})=>{saved.name=name;},
+    };
+    bench.refreshCases=async()=>{};
+    bench.setPlan=async uri=>{saved.file=uri.fsPath;};
+    return saved;
 }
 
 test("discarding one form preserves applied changes and the entire draft needs a matching explicit confirmation",async t=>{
@@ -39,12 +60,14 @@ test("discarding one form preserves applied changes and the entire draft needs a
     assert.equal(model.caseReview.dirty,true);
     edit("steps[1]");
     input("name","Unsaved");
-    assert.match(render(),/data-area="name" disabled/);
+    assert.match(render(),/<h1>Profile<\/h1>/);
+    assert.doesNotMatch(render(),/data-area="name"/);
     click({bdd:"edit",area:"name"});
     assert.match(render(),/value="Unsaved"/);
     click({type:"caseCancel"});
     assert.match(render(),/放弃全部修改并退出/);
-    assert.doesNotMatch(render(),/保存并退出/);
+    assert.match(render(),/name="saveCase" form="bdd-editor"[^>]*>保存并退出/);
+    assert.equal(render().match(/id="bdd-save"/g).length,1);
     click({bdd:"continue"});
     assert.match(render(),/value="Unsaved"/);
     click({bdd:"cancel"});
@@ -70,6 +93,147 @@ test("discarding one form preserves applied changes and the entire draft needs a
     click({type:"caseCancel"});
     author.requestCancel(messages.pop());
     assert.equal(model.caseReview,undefined);
+});
+
+test("one explicit save validates and persists an existing step, while clean cancel never prompts",async t=>{
+    const context=await caseEditor(t);
+    const {author,model,click,render,input,submit,messages}=context;
+    const saved=await caseFiles(t,context);
+    const plan={version:"1",steps:[{command:"back"}]};
+    const uri=author.vscode.Uri.file(path.join(saved.folder,"workflow.json")),original=JSON.stringify(plan);
+    await fs.writeFile(uri.fsPath,original);
+    const begin=()=>{
+        author.begin({name:"Profile",source:"workflow",plan,edit:{uri,original}});
+        click({bdd:"edit",area:"stepDetails",path:"steps[0]"});
+    };
+    begin();
+    assert.doesNotMatch(render(),/data-type="caseCancel"|id="bdd-organize"/);
+    assert.equal(render().match(/id="bdd-save"/g).length,1);
+    click({bdd:"cancel"});
+    assert.equal(messages.length,1);
+    author.requestCancel(messages.pop());
+    assert.equal(model.caseReview,undefined);
+    begin();
+    input("name","n".repeat(121));
+    submit("saveCase");
+    await assert.rejects(author.edit(messages.pop()),/120/);
+    assert.equal(model.caseReview.revision,0);
+    assert.equal(saved.file,undefined);
+    input("name","回到账户");
+    click({bdd:"cancel"});
+    assert.equal(render().match(/id="bdd-discard-message"/g).length,1);
+    assert.match(render(),/保存并退出/);
+    submit("saveCase");
+    const edit=messages.pop();
+    assert.equal(edit.saveCase,true);
+    assert.equal(edit.type,"caseEdit");
+    await author.edit({...edit,revision:1});
+    assert.equal(saved.file,undefined);
+    await author.edit(edit);
+    assert.equal(model.caseReview,undefined);
+    assert.equal(saved.dialogs,0);
+    assert.equal(saved.file,uri.fsPath);
+    assert.match(JSON.stringify(saved.changes),/回到账户/);
+    assert.equal(await fs.readFile(uri.fsPath,"utf8"),original);
+});
+
+test("saving a step against changed project files keeps the draft and never overwrites the change",async t=>{
+    const context=await caseEditor(t);
+    const {author,model,click,input,submit,messages}=context;
+    const saved=await caseFiles(t,context);
+    const plan={version:"1",steps:[{command:"back"}]};
+    const uri=author.vscode.Uri.file(path.join(saved.folder,"workflow.json"));
+    author.begin({name:"Profile",source:"workflow",plan,edit:{uri,original:JSON.stringify(plan)}});
+    click({bdd:"edit",area:"stepDetails",path:"steps[0]"});
+    input("name","Back to profile");
+    submit("saveCase");
+    await fs.writeFile(uri.fsPath,"External changes");
+    await assert.rejects(author.edit(messages.pop()),/文件有改动/);
+    assert.equal(await fs.readFile(uri.fsPath,"utf8"),"External changes");
+    assert.equal(model.caseReview.dirty,true);
+    assert.match(JSON.stringify(model.caseReview.definitions),/Back to profile/);
+    assert.equal(saved.changes,undefined);
+});
+
+test("a clean rename has a single save, and switching to manual editing never silently drops feedback",async t=>{
+    const context=await caseEditor(t);
+    const {author,model,click,render,input,submit,messages}=context;
+    const saved=await caseFiles(t,context);
+    const plan={version:"1",steps:[{command:"back"}]};
+    const edit={uri:author.vscode.Uri.file(path.join(saved.folder,"workflow.json")),original:JSON.stringify(plan)};
+    author.begin({name:"Profile",source:"workflow",plan,edit});
+    click({bdd:"edit",area:"name"});
+    assert.doesNotMatch(render(),/bdd-apply|data-type="caseCancel"/);
+    input("name","Account");
+    submit("saveCase");
+    await author.edit(messages.pop());
+    assert.equal(saved.name,"Account");
+    assert.equal(saved.dialogs,0);
+    assert.equal(model.caseReview,undefined);
+    author.begin({name:"Account",source:"workflow",plan,edit});
+    click({bdd:"edit",area:"stepFeedback",path:"steps[0]"});
+    submit("saveCase");
+    assert.equal(messages.length,0);
+    input("note","Verify the previous page.");
+    click({bdd:"manualStep"});
+    assert.match(render(),/放弃本次编辑/);
+    click({bdd:"continue"});
+    assert.match(render(),/Verify the previous page/);
+    click({bdd:"manualStep"});
+    click({bdd:"discard"});
+    assert.match(render(),/返回修改意见/);
+    assert.doesNotMatch(render(),/>取消<|Verify the previous page/);
+    click({bdd:"cancel"});
+    assert.match(render(),/id="bdd-note"/);
+    assert.doesNotMatch(render(),/Verify the previous page/);
+});
+
+test("a cancelled folder chooser retains the first insertion and retry saves once under the supplied name",async t=>{
+    const context=await caseEditor(t);
+    const {author,model,open,render,input,submit,messages}=context;
+    const saved=await caseFiles(t,context);
+    author.create();
+    open({area:"stepOperation",path:"steps",side:"after"});
+    assert.match(render(),/id="bdd-save"[^>]+disabled/);
+    input("command","back");
+    assert.doesNotMatch(render(),/id="bdd-save"[^>]+disabled/);
+    const choose=author.vscode.window.showOpenDialog;
+    author.vscode.window.showOpenDialog=async()=>undefined;
+    submit("saveCase");
+    const edit=messages.pop();
+    await author.edit(edit);
+    await author.edit(edit);
+    assert.equal(author.candidate.plan.steps.length,1);
+    assert.equal(model.caseReview.dirty,true);
+    author.vscode.window.showOpenDialog=choose;
+    await author.save({id:edit.id,name:model.caseReview.name,revision:edit.revision});
+    assert.equal(saved.dialogs,0);
+    await author.save({id:edit.id,name:model.caseReview.name,revision:model.caseReview.revision});
+    assert.equal(saved.dialogs,1);
+    assert.equal(JSON.parse(await fs.readFile(saved.file,"utf8")).steps.length,1);
+    assert.equal(model.caseReview,undefined);
+});
+
+test("recording names are validated before opening a folder and preserve punctuation and length",async t=>{
+    const context=await caseEditor(t);
+    const {author,model,bench}=context;
+    const saved=await caseFiles(t,context);
+    model.draft={steps:[{command:"back"}]};
+    bench.planFromDraft=()=>({version:"1",steps:model.draft.steps});
+    for (const recordingName of ["../escape",null,"  ","a".repeat(71)]) {
+        await assert.rejects(author.open({recordingName}),/用例名称/);
+        assert.equal(model.caseReview,undefined);
+    }
+    assert.equal(saved.dialogs,0);
+    const name="Case."+("X".repeat(65));
+    await author.open({recordingName:" "+name+" "});
+    assert.equal(model.caseReview.name,name);
+    assert.equal(model.caseReview.dirty,false);
+    await author.save({id:model.caseReview.id,name});
+    assert.equal(saved.dialogs,1);
+    assert.equal(saved.name,name);
+    assert.equal(path.basename(path.dirname(saved.file)),name);
+    assert.equal(model.draft,undefined);
 });
 
 test("switching phones preserves a form, drops the old candidate and blocks disconnected reads and trials",async t=>{

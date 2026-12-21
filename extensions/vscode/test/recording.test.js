@@ -225,6 +225,7 @@ function assistantWorkbench(t, configure) {
     const bench=openWorkbench(async command=>{
         calls.push(command);
         if (command==="devices") return {devices:[{id:"one"},{id:"two"}]};
+        if (command==="start") return {observation:screen("menu")};
         if (command==="observe") return screen("menu");
         if (command==="press") return {action:{dispatched:"acknowledged"},observation:screen("language")};
         return {};
@@ -393,6 +394,71 @@ test("assistant tasks save as control workflows with both boundaries through rec
         assert.equal(plan.preconditions[0].selector.id,"menu");
         assert.deepEqual(plan.goals[0],{selector:{bundleName:"fixture.app",id:"language"},property:"text",equals:"language"});
     }
+});
+
+test("recording quick save keeps checks, cancels back to the same draft, and never prompts twice",async t=>{
+    let folders=0, names=0;
+    const {bench,start}=assistantWorkbench(t,v=>{
+        const choose=v.window.showOpenDialog;
+        v.window.showOpenDialog=async()=>++folders===1 ? undefined : choose();
+        v.window.showInputBox=async()=>{names++;};
+    });
+    await start();
+    await bench.send("workspaceTab",{view:"recordings"});
+    const record=async()=>{
+        await bench.send("startRecord",{location:"preview",stepFormat:"controls"});
+        await bench.send("action",{command:"press",ref:"@menu",frameId:"menu"});
+        await bench.send("stopRecord");
+    };
+    await record();
+    const draft=bench.state.draft;
+    assert.equal(draft.steps.length,1);
+    const save=overrides=>bench.send("saveRecordingCase",{recordingName:"Open menu",revision:0,
+        startRef:"@menu",goalRef:"@language",property:"visible",expected:true,...overrides});
+    await save({revision:1});
+    await save({recordingName:"../outside"});
+    assert.equal(folders,0);
+    assert.ok(bench.state.error);
+    await save();
+    assert.equal(folders,1);
+    assert.deepEqual(bench.state.draft,draft);
+    assert.equal(bench.state.caseReview,undefined);
+    await save();
+    assert.equal(bench.state.error,"");
+    assert.equal(bench.state.draft,undefined);
+    assert.equal(bench.state.caseReview,undefined);
+    assert.equal(bench.state.planSummary.hasGoal,true);
+    assert.equal(bench.state.pytestReadiness.issue,undefined);
+    assert.match(decodeURI(bench.state.plan.uri),/Open menu\/workflow\.json$/);
+    await record();
+    await save();
+    assert.equal(bench.state.error,"");
+    assert.match(decodeURI(bench.state.plan.uri),/Open menu-2\/workflow\.json$/);
+    assert.equal(bench.state.draft,undefined);
+    assert.equal(bench.state.caseReview,undefined);
+    assert.equal(names,0);
+});
+
+test("finish empty recordings directly and confirm before dropping undoable steps",async t=>{
+    const discard=coordinateChoices(false,true);
+    const {bench,start}=assistantWorkbench(t,discard.host);
+    await start();
+    await bench.send("workspaceTab",{view:"recordings"});
+    const begin=()=>bench.send("startRecord",{location:"preview",stepFormat:"controls"});
+    await begin();
+    await bench.send("stopRecord");
+    assert.equal(bench.state.draft,undefined);
+    await begin();
+    await bench.send("action",{command:"press",ref:"@menu",frameId:"menu"});
+    await bench.send("stopRecord");
+    await bench.send("removeStep",{index:0,revision:0});
+    await bench.send("discardRecord");
+    assert.equal(bench.state.draft.removedSteps.length,1);
+    await bench.send("undoRecordedRemoval",{revision:1});
+    assert.equal(bench.state.draft.steps.length,1);
+    await bench.send("discardRecord");
+    assert.equal(discard.prompts.length,2);
+    assert.equal(bench.state.draft,undefined);
 });
 
 test("read-only, failed, cancelled and other-phone tasks preserve pending assistant drafts without reusing them",async t=>{
@@ -1508,6 +1574,7 @@ test("live screen recording rejects obsolete frames and saves only acknowledged 
 
 test("phone gestures flush before saving, replay in order, and remain readable in history", async () => {
     let capture, stopped = 0;
+    const discard = coordinateChoices(false,true);
     const replayed = [];
     const step = { command: "deviceGesture", input: { kind: "click", x: 10, y: 20 }, label: "10, 20" };
     const bench = openWorkbench(async () => ({ devices: [{ id: "phone" }] }), {
@@ -1517,7 +1584,7 @@ test("phone gestures flush before saving, replay in order, and remain readable i
         },
         validateGesture() {},
         async replayGesture(target, input) { target.onDispatch?.(); replayed.push([target.device, input.kind]); },
-    });
+    }, undefined, undefined, [], discard.host);
     await bench.send("devices");
     await bench.send("startRecord", { location: "phone", stepFormat: "coordinates" });
     assert.equal(bench.state.draft.location, "phone");
@@ -1543,6 +1610,9 @@ test("phone gestures flush before saving, replay in order, and remain readable i
     await bench.send("startRecord", { location: "phone", stepFormat: "coordinates" });
     await bench.send("discardRecord");
     assert.equal(stopped, 2);
+    assert.equal(bench.state.draft.steps.length,1);
+    assert.equal(discard.prompts[0].options.modal,true);
+    await bench.send("discardRecord");
     assert.equal(bench.state.draft, undefined);
     await bench.send("startRecord", { location: "phone", stepFormat: "coordinates" });
     bench.close();

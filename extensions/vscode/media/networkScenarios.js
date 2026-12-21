@@ -3,14 +3,15 @@ import {ListSelection} from "./ui/listSelection.js";
 import { html } from "./networkInspector.js";
 import { actionButton } from "./ui/controls.js";
 import {shelfView,scenarioName,scenarioTools,shelfClick,shelfInput,resetShelf} from "./networkScenarioShelf.js";
-import {openStudio,gatewayView,manualMockStatus,ruleActionLabel,ruleEffectRows,studioRuleControls,hasRuleDraft,groupHasRuleDraft} from "./networkStudio.js";
+import {openStudio,studioActive,gatewayView,manualMockStatus,ruleActionLabel,ruleEffectRows,studioRuleControls,hasRuleDraft,groupHasRuleDraft} from "./networkStudio.js";
 import {orderGrip} from "./ui/listOrder.js";
 
 const ruleSelection = new ListSelection("network-rules");
 const drafts=new Map();
 let editor, pending, feedback, incomingDraft, overviewOwner, words=(en)=>en;
 const button = (action, text, {primary=false, disabled=false, id, focus, describedBy}={}) =>
-    actionButton(text, {primary, disabled, attrs: {"data-net": action, "data-id": id, id: focus, "aria-describedby": describedBy}});
+    actionButton(text, {primary, disabled, attrs: {"aria-keyshortcuts":action==="apply"?"Control+S Meta+S":undefined,
+        "data-net": action, "data-id": id, id: focus, "aria-describedby": describedBy}});
 
 function focusAfterRender(selector) {
     if (typeof document !== "undefined") queueMicrotask(()=>document.querySelector(selector)?.focus());
@@ -111,12 +112,14 @@ function scenarioEditor(n,w,busy){
         ${button("sequenceOverview",n.scenario.name ? w("Back to ","返回规则组 · ")+n.scenario.name : w("Back to rule groups","返回规则组"))}
         ${source?button("returnExchange",w("Back to request","返回来源请求"),{id:sourceId}):""}</nav><header class="sc-title">
         <div><div class="sc-caption">${w("Editing response sequences","编辑顺序响应")}</div><h2 id="scenario-editor-title" tabindex="-1">${html(editor.form.name||w("Untitled rule group","未命名规则组"))}</h2></div>
-        ${button("cancel",w("Discard edits","放弃编辑"),{disabled:!!pending})}</header>
+        </header>
         ${stale ? `<p class="sc-feedback" role="alert">${w("The active rule group changed. Discard these edits to reopen the current version.","当前规则组已更新。放弃此草稿后，可重新打开当前版本。")}</p>` : ""}
         <fieldset class="sc-draft" ${pending?"disabled":""}><div class="sc-formats">${button("format",editor.advanced?w("Use form","切换到表单"):w("Edit JSON","编辑 JSON"))}</div>
         ${editor.advanced?`<label for="net-draft" class="sc-caption">${w("Rule group JSON","规则组 JSON")}</label><textarea id="net-draft" rows="16" spellcheck="false">${html(editor.raw)}</textarea>`:
             drawEditor(editor.form,w,editor.ruleIndex,{locked:busy||Boolean(pending)||stale})}</fieldset>
-        ${feedbackView()}<div class="sc-commit">${button("apply",pending?.type==="networkApply"?w("Saving…","正在保存…"):w("Save rule group","保存规则组"),{primary:true,disabled:busy||!!pending||stale})}</div></article>`;
+        ${feedbackView()}<div class="sc-commit">
+            ${button("cancel",w("Cancel","取消"),{disabled:!!pending})}
+            ${button("apply",pending?.type==="networkApply"?w("Saving…","正在保存…"):w("Save rule group","保存规则组"),{primary:true,disabled:busy||!!pending||stale})}</div></article>`;
 }
 function sceneRule(rule,index,model,w,blocked,editorPanel) {
     const n=model.network;
@@ -185,6 +188,7 @@ export function scenarioView(model,w,{studio="",editingRule}={}){
         batchAction("disable",w("Disable selected","停用所选"),rule=>rule.enabled!==false),
         batchAction("remove",w("Remove selected rules","移除所选规则"))]);
     const sequenceOpen=!ruleSelection.active && editor && overviewOwner!==n.activeScenarioId;
+    const editing=sequenceOpen || studioActive()==="rule";
     const sequence=sequenceOpen?scenarioEditor(n,w,model.busy):"";
     const inSequence=sequenceOpen && sc.rules.some(rule=>rule.id===editor.ruleId);
     const gateway=!n.gatewayScenarioId || n.activeScenarioId===n.gatewayScenarioId;
@@ -198,8 +202,9 @@ export function scenarioView(model,w,{studio="",editingRule}={}){
         <section class="sc-rules" aria-labelledby="sc-rules-title"><header class="sc-rules-head">
             <div><h3 id="sc-rules-title">${w("Rules in this group","组内规则")} <span class="sc-caption">${sc.rules.length}</span></h3>
                 ${sc.rules.length>1?`<p class="sc-caption">${w("The first enabled match handles each request.","每个请求由首条匹配的已启用规则处理。")}</p>`:""}</div>
-            <div class="sc-rule-actions">${button("sceneNewRule",w("New rewrite rule","新建改写规则"),{primary:true,disabled:blocked})}
-            ${button("sceneNewSequence",w("New response sequence","新建顺序响应"),{disabled:blocked})}${ruleSelection.active?"":selectionTools}</div></header>
+            ${editing || ruleSelection.active ? "" : `<div class="sc-rule-actions">
+                ${button("sceneNewRule",w("New rewrite rule","新建改写规则"),{primary:true,disabled:blocked})}
+                ${button("sceneNewSequence",w("New response sequence","新建顺序响应"),{disabled:blocked})}${selectionTools}</div>`}</header>
             ${ruleSelection.active ? selectionTools : ""}
             ${n.removedRule ? button("studio-undo",w("Undo rule removal","撤销移除规则"),{id:n.removedRule,disabled:blocked}) : ""}
             ${ruleSelection.active || editingRule && sc.rules.some(rule=>rule.id===editingRule) ? "" : studio}${sequenceOpen&&!inSequence ? sequence : ""}
@@ -233,7 +238,7 @@ function fieldError(error){
         target.setAttribute("aria-invalid","true");target.focus();
     });
 }
-export function scenarioClick(el,model,send,render) {
+export function scenarioClick(el,model,send,render,offerUndo) {
     const id=el.dataset.net,n=model.network;
     editor=drafts.get(n.activeScenarioId);
     if(id==="try") {send({type:"networkTry",id:el.dataset.id,scenarioId:n.activeScenarioId});}
@@ -263,8 +268,16 @@ export function scenarioClick(el,model,send,render) {
             showScenarioOverview(n,ruleToggleSelector(n,el.dataset.id));
         else editMatchedScenario(n,el.dataset.id);
     }
-    else if(id==="cancel"){
+    else if(id==="cancel" && editor){
+        if(pending || overviewOwner===n.activeScenarioId)return true;
+        const saved=editor;
         drafts.delete(n.activeScenarioId);editor=undefined; feedback=undefined; focusAfterRender("#scenario-title");
+        offerUndo?.(()=>{
+            if(pending || drafts.has(saved.owner))return false;
+            drafts.set(saved.owner,saved);
+            overviewOwner=undefined;
+            return true;
+        },"#scenario-editor-title");
     } else if(id==="format" && editor){
         try{
             if(editor.advanced){

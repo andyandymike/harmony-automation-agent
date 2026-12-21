@@ -16,6 +16,8 @@ test("a running exploration renders actionable pause and stop controls while the
     const html = view.explorationView(model, messagesFor("en"));
     assert.match(html, /data-x="pause"(?! disabled)/);
     assert.match(html, /data-x="stop"(?! disabled)/);
+    const withToolbar=view.explorationView({...model,explorationWorking:true}, messagesFor("en"));
+    assert.doesNotMatch(withToolbar,/data-x="(?:pause|stop)"/);
     assert.match(html, /Open &lt;menu&gt;/);
     assert.doesNotMatch(html, /Open <menu>/);
     assert.match(html, /data-x="tab" data-id="coverage"\s+aria-selected="true" aria-controls="exploration-report-panel-coverage" tabindex="0"/);
@@ -113,7 +115,7 @@ test("disconnected exploration and recording drafts explain unavailable actions 
     model.explorationHistory=[model.exploration];
     view.exploreClick({dataset:{x:"tab",id:"findings"}},model,()=>{},render,t);
     assert.match(render(),/正在录制/);
-    assert.match(render(),/data-x="note" data-id="r">保存备注/);
+    assert.match(render(),/data-x="note" data-id="r" aria-keyshortcuts="Control\+Enter Meta\+Enter">保存备注/);
     assert.match(render(),/data-x="report" data-id="held">/);
     model.recording=false;
     assert.match(render(),/保存或放弃录制草稿/);

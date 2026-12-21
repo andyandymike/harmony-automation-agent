@@ -64,6 +64,8 @@ Preview against retained exchanges to inspect the scope and expected changes. Pr
 
 点顺序响应行，展开后修改各次响应的状态码、延迟或内容。要一起修改多条，打开「管理规则组」里的「批量编辑顺序响应」。组名旁的「继续编辑草稿」会重新打开未保存的修改。「保存规则组」会更新工作区配置。要交付单独的 JSON 文件，在「管理规则组」里点「导出规则组」。
 
+在改写规则或顺序响应编辑器里，按 **Esc** 返回，保留草稿。点标有「未保存」的规则行可继续编辑。按 **Ctrl+S / ⌘S** 保存。点「取消」会放弃草稿，可在下一次网络操作或切换规则组前点「撤销」恢复。「编辑并重发」需要单独确认发送，保存快捷键不会发出请求。
+
 HDC 将所选设备的回环端口映射到电脑上的网关。测试构建需要支持设置 API 根地址并访问这个本地 HTTP 地址。命中本地响应规则的请求直接返回本地响应。
 
 在 **测试** 打开可编辑的用例，在要开始模拟的位置点 **插入 → 启用规则组**，搜索并选中规则组。在结束该组模拟的位置选择 **关闭规则组**，从到达此处时已启用的组中选择关闭对象。多个组可以同时启用。同一规则组在一次启用区间内使用同一份快照和响应进度，关闭后可以重新启用。同一请求命中多个组时，最近启用的组优先。工作台按步骤切换规则，运行结束后恢复网关的手动配置。启用步骤保存在用例中，包含保存时的规则组快照。运行配置里的 **本次关闭规则组** 会跳过这次运行的规则组设置。
@@ -75,6 +77,8 @@ HDC 将所选设备的回环端口映射到电脑上的网关。测试构建需�
 Save the example below as JSON and import it in **Mock & rewrite**. Choose **Use for manual mocking**, then start the test gateway. Find the sequence for `POST /catalog` and send a test request twice. The first response is 503 with `{"retry":true}` and the second is 200 with `{"items":[]}`. Open the exchange from its test result to inspect it. Reset hit counts to repeat the sequence.
 
 Select a sequence to expand its editor and change a response’s status, delay or body. Switch to **Requests** to inspect an exchange, then return to the draft. **Save rule group** updates the workspace copy. Use **Manage rule group** and **Export rule group** to save a separate JSON file.
+
+In the rewrite rule and sequence editors, press **Esc** to return with your draft intact. Reopen a rule marked **Unsaved** to keep editing. Press **Ctrl+S / ⌘S** to save. After **Cancel**, select **Undo** before the next network action or group switch. **Edit & resend** requires separate confirmation. The save shortcut cannot send a request.
 
 HDC maps the selected phone’s loopback port to the gateway on the computer. The build needs a configurable API base URL and support for local HTTP. Requests matching the local fixture receive their response directly from the gateway.
 

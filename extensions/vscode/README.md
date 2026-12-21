@@ -8,10 +8,10 @@ Follow the [illustrated guide](https://github.com/andyandymike/harmony-automatio
 
 ## Install
 
-The `0.20.37` VSIX includes the Harmony Agent runtime. You can use the workbench without installing a separate CLI, wheel or pip package.
+The `0.20.38` VSIX includes the Harmony Agent runtime. You can use the workbench without installing a separate CLI, wheel or pip package.
 
 1. Install desktop VS Code 1.101 or later and Python 3.10+ on the computer that connects to your phone. For device access, install official HDC through the DevEco SDK or HarmonyOS Command Line Tools.
-2. In VS Code, choose **Extensions → Install from VSIX…** and select `harmony-agent-workbench-0.20.37.vsix`.
+2. In VS Code, choose **Extensions → Install from VSIX…** and select `harmony-agent-workbench-0.20.38.vsix`.
 3. Open a trusted workspace and click **Harmony Agent** in the Activity Bar. The workbench checks for installed tools. On a Mac, you can launch VS Code from Finder. Discovery checks common DevEco Studio, Homebrew and Python locations even when those tools are absent from PATH.
 
 ### Check or change detected paths
@@ -39,7 +39,7 @@ For a local build, clone the [project repository](https://github.com/andyandymik
 ```sh
 cd extensions/vscode
 npm run package
-code --install-extension ./harmony-agent-workbench-0.20.37.vsix
+code --install-extension ./harmony-agent-workbench-0.20.38.vsix
 ```
 
 If the `code` command is unavailable, install the generated VSIX from the Extensions menu. For a separate CLI to run from your terminal, follow the [standalone installation guide](https://github.com/andyandymike/harmony-automation-agent/blob/main/docs/installation.md).
@@ -79,15 +79,17 @@ Checked workflows show the result of the check. Coordinate recordings show the p
 
 ## Inspect elements, debug a workflow and inspect network activity
 
-In **Elements**, use **Pick element** above the left screen to select a control in the snapshot. Its parents, properties and editable locator appear on the right. Refresh the snapshot to test the locator on a new frame. Pin a property to track changes, or add an action or assertion to a workflow draft. Switch to **Live phone** to send touches from the preview.
+In **Elements**, use **Pick element** above the left screen to select a control in the snapshot. Its parents, properties and editable locator appear on the right. Refresh the snapshot to test the locator on a new frame. Use the pin beside a property to track changes. Select it again to unpin, with Undo available. You can add a tap to the workflow draft. To verify a result, choose **Insert a check** in a test case. Switch to **Live phone** to send touches from the preview.
 
-Immediate actions use the selected control. Steps and checks use the unique locator match. If the two differ, check the names and switch to the match before operating it. Editing the locator or replacement text pauses automatic sampling. In a narrow window, picking a control collapses the preview. Use **Show screen** to pick another control.
+Immediate actions use the selected control. Recorded actions use the unique locator match. If the two differ, check the names and switch to the match before operating it. Editing the locator or replacement text pauses automatic sampling. In a narrow window, picking a control collapses the preview. Use **Show screen** to pick another control.
 
 In Elements, **Open app** and **Screenshot** are in the top-right **Settings** menu. Use **Disconnect** above the phone screen to release the workbench session and clear the live preview and the current control tree. **Reconnect** resumes the phone screen or refreshes the Elements snapshot in the current mode.
 
 Open a control-based workflow and expand **Run settings & debugging → Breakpoints & step debugging**. While paused you can probe a locator, step into the next operation, continue, or stop. The runner retains variables, branches and loop state. Choose **Export run evidence** from a step's evidence tools or **Export exploration evidence** from an exploration report to save offline HTML. The **Harmony Agent: Open Exported Evidence** command opens it in VS Code.
 
-Open the **Network** tab. Use **Requests** to record native HTTP from a debug app, connect ArkWeb or import a HAR. Filter by method, host or status, search retained headers and bodies, compare exchanges, or edit and resend a request through the local test gateway. In **Mock & rewrite**, organize rewrite rules and response sequences into rule groups. Preview a rule against captured requests, then inspect its effect on new gateway traffic. [Network guide](NETWORK.md)
+Open the **Network** tab. Use **Requests** to record native HTTP from a debug app, connect ArkWeb or import a HAR. Filter by method, host or status, search retained headers and bodies, compare exchanges, or edit and resend a request through the local test gateway. In **Mock & rewrite**, organize rewrite rules and response sequences into rule groups. Preview a rule against captured requests, then inspect its effect on new gateway traffic.
+
+In a rule or response sequence editor, **Esc** keeps your draft and **Ctrl+S** (**⌘S** on macOS) saves it. **Cancel** offers an immediate undo. Resending a request requires separate confirmation. [Network guide](NETWORK.md)
 
 ## Explore an app
 
@@ -96,7 +98,7 @@ Open the **AI exploration** tab or run **Harmony Agent: Explore App** from the C
 - **Explore the current screen** accepts an optional focus such as “try Settings and Help first.” The assistant chooses among observed controls. The workbench records pages, states, attempted entries and return paths. The initial budget is 20 device inputs or three minutes and can be changed before starting.
 - **Explore a case’s other paths**. In AI Exploration, choose a case and a starting point, either the start of the case or immediately after a step. You can also right-click a step in Tests. You can choose the case and position offline. Once started, the script runs through that position, then AI reads the controls on the resulting screen and tries up to two alternative routes. The position list explains any replay limits.
 
-Pause to take over the phone. To continue, select the same device and restore the expected screen. Closing the workbench pauses an exploration. In **AI Exploration**, expand **Exploration history** to open saved reports offline. **Coverage** shows the entries tried or skipped in each observed state. **Findings** distinguishes failed checks, observations needing review and blocked tests. Open **Action trace** for recorded before/after controls. When a failing route has stable selectors and an explicit expectation, choose **Save regression workflow** and replay it from the same starting state. Reports and run evidence stay on the computer. Your model provider receives the controls and candidates used for the current decision.
+Pause to take over the phone. To continue, select the same device and restore the expected screen. Closing the workbench pauses an exploration. In **AI Exploration**, expand **Exploration history** to open saved reports offline. **Coverage** shows the entries tried or skipped in each observed state. **Findings** distinguishes failed checks, observations needing review and blocked tests. Open **Action trace** for recorded before/after controls. When a failing route has stable selectors and an explicit expectation, choose **⋯ → Save regression workflow** and replay it from the same starting state. Reports and run evidence stay on the computer. Your model provider receives the controls and candidates used for the current decision.
 
 The case exploration report shows whether the script reached the starting point and which alternatives were tried. Choose **Preview as a new case** on a recorded branch to review the retained steps and the action taken. Give it a name and save it as a separate case. The new case contains only the path that actually ran. You can add a note to an observation, ignore it, or reopen it. For eligible failed checks, return the original device to its starting page and run an independent recheck.
 
@@ -112,15 +114,15 @@ UiTest can provide touch-time control information from API 20. A workflow with b
 
 To send text, first focus the input field in the phone preview, then type or paste into **Keyboard** and send it. **Recent apps** uses the phone's gesture navigation. Pinch requires a device with multi-finger touch injection.
 
-Select **Finish recording** and review the steps. For screen coordinates, remove any unsupported gestures and replay with the same screen size, orientation and layout. Select **Save recording** to write a JSON file or **Save as test case** to review the BDD steps in execution order.
+Select **Finish recording** and review the steps. For screen coordinates, remove any unsupported gestures and replay with the same screen size, orientation and layout. Keep or edit the suggested name. Choose **Save case** or press Enter in the name field, then choose the parent folder. Cancelling the folder picker keeps the recording. Use **⋯** to edit the case, save as JSON or discard the recording.
 
 ## Work with test cases
 
 Open **Tests** to find cases saved from a recording or AI exploration. **Open file** accepts both saved cases and workflow JSON. Select a case name or an editable Given, When or Then row to edit it in place. When a run matches the current workflow, step statuses appear beside those same steps. Select a status to view its evidence. Expand **Case history** to inspect a past run.
 
-Select **Save as test case** while reviewing a recording, or select a reproducible route or finding in an exploration report. Review the actions and expected result before saving. Share the entire new case directory to keep the steps and their origin together. A recording with no final assertion can be saved for replay. Coordinate gestures replay using the recorded device layout.
+Select **Save case** while reviewing a recording, or select a reproducible route or finding in an exploration report. Review the actions and expected result before saving. Share the entire new case directory to keep the steps and their origin together. A recording with no final assertion can be saved for replay. Coordinate gestures replay using the recorded device layout.
 
-Select **New case** to start with an empty step list. Under **Insert step**, choose **Insert an action** or **Insert a check**. You can add either at the beginning, middle or end without configuring AI. **Cancel step edit** applies only to the open form. **Exit editor** checks for unsaved changes to the whole case. You can choose a phone while editing. Switching phones clears live control suggestions and keeps the draft.
+Select **New case** to start with an empty step list. Under **Insert step**, choose **Insert an action** or **Insert a check**. You can add either at the beginning, middle or end without configuring AI. Choose **Cancel** or press **Esc** to close the current form. If there are unsaved changes, **Exit editor** lets you save, discard or continue editing. You can choose a phone while editing. Switching phones clears live control suggestions and keeps the draft.
 
 **Organize with AI** uses the case goal, existing checks and recorded page context to suggest names, groups and BDD roles. Review the suggestions before saving. A case with pending descriptions is saved as a draft. A case with executable actions can run in the workbench. The pytest settings show any missing starting or final checks.
 
@@ -128,7 +130,7 @@ In lists with batch actions, click **Select multiple** or hold the left mouse bu
 
 The selection toolbar and the context menu on a selected step offer **Save section**, **New case from selected steps**, and **Delete selected**. Selecting all in a case includes its starting conditions and final assertions. A section saves the selected steps from one sequence in workflow order. Deletions stay in the case draft and **Undo deletion** restores the whole selection.
 
-Double-click a step or choose **Edit step** to change its name, BDD role, description and group. Expand **Execution settings** to change its action or checks. To choose a locator, open the relevant phone page and select **Pick on screen**. Click the highlighted control, or right-click to choose among overlapping controls. **Read current page** opens the searchable control list. Choose **Apply to draft** for the current step, then **Save case changes** when you finish editing. Right-click a row or choose **⋯** to see the step name and its editing, duplication and reuse commands. Right-click between two steps or at the end of the list to add steps at that position or start a new case there. Click the divider to open the insertion options.
+Double-click a step or choose **Edit step** to change its name, BDD role, description and group. Expand **Execution settings** to change its action or checks. To choose a locator, open the relevant phone page and select **Pick on screen**. Click the highlighted control, or right-click to choose among overlapping controls. **Read current page** opens the searchable control list. Choose **Save case** or press **Ctrl+S / ⌘S**. To edit more steps first, choose **Apply to draft** (**Ctrl+Enter / ⌘Enter**). Right-click a row or choose **⋯** to see the step name and its editing, duplication and reuse commands. Right-click between two steps or at the end of the list to add steps at that position or start a new case there. Click the divider to open the insertion options.
 
 When a new case has the same name as an existing folder, it is saved in a separate folder with a numeric suffix. Removing a case from the library keeps its files on disk.
 
@@ -154,7 +156,7 @@ Save both `workflow.json` and its `.harmony-case.json` metadata with the project
 
 ## Add a recording to pytest
 
-After recording by control, choose **Save as test case** and review the steps in execution order. The generated pytest runner requires a starting condition and a final assertion. You can also choose **Generate pytest case** from an existing workflow. Choose a project folder and a new case name. Commit the editable `workflow.json` alongside its `test_*.py`. Coordinate gesture cases replay in the workbench.
+After recording by control, open **Add checks (optional)**, set the checks and choose **Save case**. The generated pytest runner requires a starting condition and a final assertion. You can also choose **Generate pytest case** from an existing workflow. Choose a project folder and a new case name. Commit the editable `workflow.json` alongside its `test_*.py`. Coordinate gesture cases replay in the workbench.
 
 Run the following PowerShell commands from the case folder. Collection works offline. Execution needs pytest in your chosen Python environment, a Harmony Agent CLI executable, and the named device connected and at the expected starting screen.
 

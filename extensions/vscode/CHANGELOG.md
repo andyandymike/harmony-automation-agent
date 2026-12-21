@@ -1,5 +1,13 @@
 # Harmony Agent for VS Code changelog
 
+## 0.20.38
+
+- Use a single pin to watch or unwatch a property in Elements. Undo restores the last removal. Add checks in the case editor. Existing checks are preserved.
+- Finish recording where you started it. Save directly from review with a suggested name and a folder picker. The ⋯ menu offers editing, JSON export and discard.
+- Save a case directly from a step form with Ctrl+S or ⌘S, or apply the change to a draft for more editing. Exiting prompts only for unsaved changes.
+- Collapse a rule or sequence editor with Escape, save with Ctrl+S or ⌘S and undo a cancelled draft. Resending a request still requires confirmation.
+- Use the activity bar at the top of the workbench to stop runs or pause AI exploration. Secondary finding actions are in ⋯.
+
 ## 0.20.37
 
 - Select a GitHub Copilot model in AI exploration, in workbench settings or with the **Harmony Agent: Select Copilot Model** command. The list comes from VS Code when you open the picker.

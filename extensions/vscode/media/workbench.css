@@ -211,9 +211,7 @@ body {
 #workbench .stage-head .toolbar, #workbench .plan-sheet .toolbar { margin-top: 20px; }
 #workbench .stage-head { padding-bottom: 22px; border-bottom: 1px solid var(--line); }
 #workbench .rec-stage .stage-head { display: flex; align-items: end; justify-content: space-between; flex-wrap: wrap; gap: 10px 16px; padding-bottom: 15px; }
-#workbench .rec-stage .stage-head .toolbar { margin-top: 0; }
 #workbench .rec-stage h1 { font-size: clamp(22px, 2vw, 30px); margin-top: 5px; font-variant-numeric: tabular-nums; }
-#workbench .rec-stage [data-type="askDiscard"] { border-color: transparent; background: transparent; color: var(--muted); }
 #workbench :is(.control-section, .log-section, .review-body, .inline-ai) { padding-top: 22px; min-width: 0; }
 #workbench .section-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 7px 15px; margin-bottom: 12px; }
 #workbench .section-gap { margin-top: 22px; }
@@ -257,7 +255,10 @@ body {
 #workbench .inline-ai { border-top: 1px solid var(--line); margin-top: 18px; }
 #workbench :is(.inline-ai p, .inline-ai > .button) { margin-top: 10px; }
 #workbench .ai-answer { white-space: pre-wrap; overflow-wrap: anywhere; }
-#workbench .confirm-discard { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; padding: 12px; margin-bottom: 16px; background: var(--sidebar); border-inline-start: 3px solid var(--warning); }
+#workbench .stage-head .recording-save { margin-top: 12px; gap: 8px; max-width: 610px; }
+#workbench .recording-save label { color: var(--muted); }
+#workbench .recording-save input { flex: 1 1 175px; min-width: 120px; width: auto; }
+#workbench .recording-save + .guide-copy { margin-top: 7px; }
 #workbench .history-sheet, #workbench .plan-sheet { max-width: 1040px; margin: auto; }
 #workbench .plan-sheet { padding: 8px 0 30px; }
 #workbench .record-workspace { max-width: 920px; margin: 0 auto; }
@@ -302,7 +303,7 @@ body {
 #workbench :is(#inspector-log, #node-selector, #node-inspection-tools, #inspector-capture) summary { cursor: pointer; color: var(--muted); }
 #workbench #node-inspection-tools { margin-top: 8px; }
 #workbench #node-inspection-tools > summary { width: fit-content; padding: 4px 0; }
-#workbench .action-log .button:not(:disabled):hover, #workbench .rec-stage [data-type="askDiscard"]:not(:disabled):hover { background: var(--hover); }
+#workbench .action-log .button:not(:disabled):hover { background: var(--hover); }
 #workbench .inspect-controls, #workbench .inspect-empty { margin-top: 18px; }
 #workbench .inspect-workspace { display:grid; grid-template-columns:minmax(185px,.8fr) minmax(0,1.2fr); align-items:start; gap:18px; }
 #workbench .inspect-workspace .inspect-controls { margin:0; min-width:0; }
