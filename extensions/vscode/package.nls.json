@@ -1,4 +1,5 @@
 {
+  "config.recordingSnapshots": "Keep recent preview images for unmatched recording taps in draft memory only. Images can contain private information. Disable before recording sensitive screens.",
   "command.selectProjectRuntime": "Select Project Runtime",
   "command.detectEnvironment": "Detect and Configure Tools",
   "command.aiChat": "Continue in External AI Chat",

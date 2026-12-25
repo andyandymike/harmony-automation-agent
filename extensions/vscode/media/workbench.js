@@ -22,6 +22,7 @@ import { actionButton } from "./ui/controls.js";
 import { bindItemMenus, closeItemMenu, itemMenu, menuItems } from "./ui/itemActions.js";
 import { bindListOrder, orderGrip, orderActions } from "./ui/listOrder.js";
 import { captureLog, logKey, updateLog } from "./ui/liveStepLog.js";
+import { reviewMessage, reviewNotice, reviewPanel, reviewStatus, stepBadge, undoRepair } from "./ui/recordingReview.js";
 import { stepSelectionFor, stepSelectionControls } from "./caseSelection.js";
 import { ListSelection, listSelectionClick, listSelectionChange, bindListSelection, exitListSelection,
     updateListSelectionScope, exitHiddenListSelection, activeListPreview } from "./ui/listSelection.js";
@@ -49,6 +50,7 @@ let previousDisclosures = new Map();
 let explorationReturn;
 let networkReturn;
 let previewHidden = false;
+let waitingForPosition = false;
 const narrow = window.matchMedia("(max-width: 760px)");
 let composingReplacement = false, delayedFrame, replacementCleared = false;
 let requestedWorkspaceTab;
@@ -60,6 +62,7 @@ let caseEditOrigin;
 let caseReturnPosition;
 let revisionFocus;
 let pendingOrderFocus;
+let reviewingStep;
 let dismissedReport;
 let caseEvidence;
 let pendingLibraryPreview;
@@ -300,7 +303,8 @@ function topBar() {
         ${button(t.screenshot,"screenshot",{off:!model.page})}</div>` : "";
     return `<div class="station-top-inner"><div class="station-identity"><span class="station-mark" aria-hidden="true"></span>
         <span>Harmony <strong>Agent</strong></span></div>${devicePicker()}<div class="station-utilities">
-        <button id="station-screen" class="station-link" type="button" data-type="toggleScreen" aria-controls="live-device" aria-expanded="${!previewHidden}">
+        <button id="station-screen" class="station-link" type="button" data-type="toggleScreen" aria-controls="live-device" aria-expanded="${!previewHidden}"
+            ${disabled(waitingForPosition || model.draft?.uncertain || model.draft?.review?.hasImage)}>
             ${h(previewHidden ? t.stationShowPreview : t.stationHidePreview)}</button>
         <details class="station-settings"><summary class="station-tool" title="${h(t.stationSettings)}" aria-label="${h(t.stationSettings)}">
         ${artIcon("settings")}</summary><div class="station-menu">
@@ -345,7 +349,8 @@ function recordedList(draft) {
         return `<li${recordedSelection.row(index)}${itemActions}>
             ${picking ? recordedSelection.checkbox(index,word("Select ","选择 ")+info.title) : reorder ? orderGrip(word) : ""}<div class="recorded-step-title"><strong>${h(info.title)}</strong>
             ${info.detail ? `<small>${h(info.detail)}</small>` : ""}
-            ${picking && recordedSelection.previewId===String(index) ? recordedStepPreview(step,word) : ""}</div>${menu}</li>`;
+            ${picking && recordedSelection.previewId===String(index) ? recordedStepPreview(step,word) : ""}</div>
+            ${stepBadge(step,word,picking ? undefined : index,model.busy)}${menu}</li>`;
     }).join("")}</ol>`;
 }
 
@@ -388,7 +393,7 @@ function syncRecordingLog(previous,move) {
 
 function recordingStage() {
     const draft = model.draft;
-    const previewControls = draft.location === "preview" && draft.stepFormat === "controls";
+    const previewControls = !draft.uncertain && draft.location === "preview" && draft.stepFormat === "controls";
     const n = draft.steps.length;
     const count = t.counter.replace("{n}", n);
     const last = draft.steps.at(-1);
@@ -402,11 +407,14 @@ function recordingStage() {
     if (info?.detail) facts.push([word("Action details","动作详情"),info.detail]);
     if (Number.isFinite(last?.delayMs)) facts.push([word("Replay delay","回放间隔"),last.delayMs+" ms"]);
     return `<div class="rec-stage"><header class="stage-head">
-        <div class="record-status"><i aria-hidden="true"></i><strong>${h(t.recording)}</strong><span>${recordingDimensions(draft)}</span></div>
+        <div class="record-status"><i aria-hidden="true"></i><strong>${draft.uncertain?word("Paused","已暂停"):h(t.recording)}</strong><span>${recordingDimensions(draft)}</span></div>
         </header>
         ${last ? `<section class="rec-latest" aria-live="polite"><small>${word("Latest step","最新步骤")}</small>
-            <div class="rec-current"><span>${String(n).padStart(2,"0")}</span><h1>${h(info.title)}</h1></div>
-            ${facts.length ? `<dl class="rec-facts">${facts.map(([label,value])=>`<div><dt>${h(label)}</dt><dd><code>${h(value)}</code></dd></div>`).join("")}</dl>` : ""}</section>` : ""}
+            <div class="rec-current"><span>${String(n).padStart(2,"0")}</span><h1>${h(info.title)}</h1>${stepBadge(last,word)}</div>
+            ${previewHidden && last.capture==="pending"?`<p class="rec-pending">${word("Keep using the phone. Decide how to save this step when you finish.",
+                "可继续操作真机，结束录制后再确认如何记录这一步。")}</p>`:""}
+            ${facts.length ? `<details id="rec-step-info"><summary>${word("Step details","步骤详情")}</summary>
+                <dl class="rec-facts">${facts.map(([label,value])=>`<div><dt>${h(label)}</dt><dd><code>${h(value)}</code></dd></div>`).join("")}</dl></details>` : ""}</section>` : ""}
         <div class="${previewControls ? 'record-layout' : 'gesture-layout'}">
         ${previewControls ? `<section class="control-section"><div class="section-header"><h2>${t.controls}</h2>
             <div class="toolbar">${previewHidden ? button(t.phoneBack, "action", { off: !model.page, attrs: {"data-command":"back"} }) : ""}
@@ -429,34 +437,39 @@ function defaultRecordingName(draft) {
 }
 
 function reviewRecording(draft) {
+    if (draft.review) return reviewPanel(draft,stepInfo(draft.steps[draft.review.index]),word,model.busy,t[draft.review.issue]);
     const coordinates = draft.stepFormat === "coordinates";
     const dimensions = recordingDimensions(draft);
     const revision=draft.stepRevision || 0;
     recordedSelection.update(revision,draft.steps.map((_,index)=>index),model.busy);
     const tools=recordedSelection.tools(word,[{id:"remove",label:word("Delete selected","删除所选"),
         message:ids=>({type:"removeRecordedSteps",indices:ids.map(Number),revision})}]);
-    const undo=draft.removedSteps?.length ? button(word("Undo deletion","撤销删除"),"undoRecordedRemoval",
-        {attrs:{"data-revision":revision}}) : "";
+    const undo=undoRepair(draft,word,model.busy) + (draft.removedSteps?.length ?
+        button(word("Undo deletion","撤销删除"),"undoRecordedRemoval",{attrs:{"data-revision":revision}}) : "");
     if (!draft.steps.length) return `<section class="record-home"><p class="kicker">${dimensions}</p><h1>${t.reviewTitle}</h1>
         <p class="guide-copy">${undo ? word("All steps were removed. Undo to restore them.","已移除所有步骤，可撤销删除来恢复。") :
             coordinates || draft.location === "phone" ? t.reviewEmpty : t.reviewEmptyControls}</p>
         ${undo}${button(undo ? t.discard : t.startAgain, "discardRecord", { primary: !undo })}</section>`;
-    const unsupported = draft.steps.some(step => step.input?.kind === "unsupported");
+    const summary=reviewStatus(draft.steps);
+    const locked=!summary.canSave || draft.uncertain;
     const hasCoordinates = draft.steps.some(step => step.command === "deviceGesture");
     selection.recordingName ??= defaultRecordingName(draft);
-    const more = button(word("Edit case…","编辑用例…"),"caseReview",{off:unsupported}) +
-        button(word("Save as JSON…","另存为 JSON…"),"savePlan",{off:unsupported}) + button(t.discard+"…","discardRecord");
+    const more = button(word("Edit case…","编辑用例…"),"caseReview",{off:locked}) +
+        button(word("Save as JSON…","另存为 JSON…"),"savePlan",{off:locked}) + button(t.discard+"…","discardRecord");
     return `<section class="review-stage"><header class="stage-head"><p class="kicker">${dimensions}</p><h1>${t.reviewTitle}</h1>
         <div class="toolbar recording-save" data-item-actions="recording">
           <label for="recording-name">${word("Case name","用例名称")}</label>
           <input id="recording-name" maxlength="70" value="${h(selection.recordingName)}" ${model.busy ? "disabled" : ""}>
-          ${button(word("Save case","保存用例"),"saveRecordingCase",{primary:true,off:unsupported,
-            attrs:{id:"recording-save-case","aria-keyshortcuts":"Control+S Meta+S"}})}
+          ${button(word("Save case","保存用例"),"saveRecordingCase",{primary:true,off:locked,
+            attrs:{id:"recording-save-case",title:locked?undefined:t.reviewHint,"aria-keyshortcuts":"Control+S Meta+S"}})}
           ${itemMenu(word("More recording actions","更多录制操作"),more,model.busy)}
-        </div><p class="guide-copy">${t.reviewHint}</p></header>
+        </div>${summary.next<0 && summary.canSave?`<p class="guide-copy" role="status">${draft.canUndoRepair ?
+            word("Draft updated. Save and replay to verify the changes.","草稿已更新，可直接保存。请通过回放验证修改。") :
+            word("Ready to save. Verify the case in replay.","可以直接保存。保存后请通过回放验证。")}</p>`:""}
+        ${reviewNotice(summary,word,model.busy || recordedSelection.active)}</header>
         <div class="review-body"><section><div class="section-header"><h2>${h(t.counter.replace("{n}", draft.steps.length))}</h2><div class="toolbar">${undo}${tools}</div></div>${recordedList(draft)}</section>
-        <div>${hasCoordinates ? `<p class="setup-note">${unsupported ? t.unsupportedHint : t.phoneScreenHint}</p>` : ""}
-        ${coordinates ? "" : checksForm(draft)}
+        <div>${hasCoordinates && (summary.unsupported || summary.next<0) ? `<p class="setup-note">${summary.unsupported ? t.unsupportedHint : t.phoneScreenHint}</p>` : ""}
+        ${coordinates || summary.pending ? "" : checksForm(draft)}
         </div></div></section>`;
 }
 
@@ -691,7 +704,7 @@ function caseWorkspace() {
     const originalEvidence = failedStep && (run.selected===review.index && !needsStepEvidence(run,review.index) ?
         evidence(run,failedStep,"case-original-step")+errorDetails(run.frameError,"case-original-frame-error") :
         button(word("Load failure step evidence","读取失败步骤证据"),"step",{attrs:{"data-id":run.entry.id,"data-index":review.index}}));
-    const manualEdit = failureRow && caseEditValue(word("Edit the failed step manually","手动编辑失败步骤"),"stepDetails",
+    const manualEdit = !run?.entry?.resumeFrom && failureRow && caseEditValue(word("Edit the failed step manually","手动编辑失败步骤"),"stepDetails",
         {path:failureRow.path,defaultName:failureRow.name || failureRow.text,failure:true});
     const rerun = ready && run?.entry.source!=="device" && run?.entry.sourceDigest && run.entry.sourceDigest===model.planDigest ?
         (run.entry.source==="pytest" ? model.pytestCase && "pytest" : ready && "workbench") : undefined;
@@ -704,8 +717,9 @@ function caseWorkspace() {
         ${model.caseDefinitions ? caseFeedbackView(model.caseBdd,caseEditValue(model.caseBdd?.editNote ? word("Edit feedback","编辑意见") :
             word("Case feedback","用例修改意见"),"caseFeedback"),word) : ""}
         ${caseRunSummary(run)}
+        ${run?.entry?.resumeFrom && model.resume?.trial===run.entry.id ? `<p class="case-review-note">${word("Only the remaining steps ran. The original case is unchanged.","仅从中断处续跑，原用例未修改。")}${button(word("Review corrected case","查看修正后的完整用例"),"caseResume",{attrs:{"data-id":run.entry.id,"data-phase":"draft"}})}</p>` : ""}
         ${failureView(review,run?.entry.id,language,{stepTitle:failureRow?.name || failureRow?.text || (failedStep && stepTitle(failedStep)),
-            expected:failedStep?.expected,actual:failedStep?.actual,ai,
+            resume:model.resume,expected:failedStep?.expected,actual:failedStep?.actual,ai,
             aiOutput:aiOutput(ai?.next ? {...ai,answer:undefined} : ai,failureKey,{reportLinks:false}),stop:aiStop(ai),disabled:model.busy,repair,
             repairKind:repair && model.repair?.kind,runner:rerun,evidence:originalEvidence,manualEdit,request:repair && model.repair?.request,
             canReadLive:ready && !run?.entry.repairOf})}
@@ -899,7 +913,7 @@ function focusKey(el) {
         "data-source-id","data-side","data-area", "data-path","data-receipt",
         "data-row", "data-checkpoint", "data-view", "data-index", "data-command", "data-direction", "data-target", "data-id",
         "data-ref", "data-phase", "data-replacement", "data-case-area", "data-case-path", "data-case-index", "data-case-add", "data-inline",
-        "data-list-pick","data-list-name","data-list-action"];
+        "data-list-pick","data-list-name","data-list-action","data-rec","data-option"];
     if (el.hasAttribute("data-list-pick")) attrs.push("value");
     return attrs.filter(name => el.hasAttribute(name)).map(name => `[${name}="${CSS.escape(el.getAttribute(name))}"]`).join("");
 }
@@ -959,6 +973,7 @@ function previewLibraryCase(uri) {
 function render() {
     document.documentElement.lang = language;
     const surface = surfaceForState();
+    const repair=surface==="review" && model.draft?.review;
     const previous = shell.dataset.surface;
     const selected = toolNavigation.selected;
     const browsingLibrary=selected==="recordings" && !model.caseReview && !model.draft && ["case","recordings"].includes(surface);
@@ -988,7 +1003,8 @@ function render() {
     if (previous !== surface || (focus !== document.body && key !== pendingFocus?.key)) pendingFocus = undefined;
     shell.dataset.surface = surface;
     shell.dataset.tab = selected;
-    if (previous!==surface || !model.devices.includes(model.device) || model.deviceDisconnected || model.caseReview?.stepTargets?.picture)
+    if (previous!==surface || !model.devices.includes(model.device) || model.deviceDisconnected || model.caseReview?.stepTargets?.picture ||
+        repair?.hasImage || model.draft?.uncertain || waitingForPosition)
         previewHidden = false;
     shell.dataset.previewHidden=String(previewHidden);
     const nav = topBar();
@@ -1032,19 +1048,19 @@ function render() {
         step => evidenceExport(model,language,"exploration",step),language);
     if (surface === "case-review") panel = caseReviewView(model,language);
     const detail = toolBack(surface) + panel;
-    const html = selected === "recordings" && !areaTask ? `<div class="test-layout">${caseLibraryView(model,language,previewLibraryCase,Boolean(pendingLibraryPreview))}
+    const html = selected === "recordings" && !areaTask && !repair ? `<div class="test-layout">${caseLibraryView(model,language,previewLibraryCase,Boolean(pendingLibraryPreview))}
         <div class="test-detail">${detail}</div></div>` : detail;
     const libraryContext = JSON.stringify([surface,model.device]);
     const itemContext = inCase ? itemKey : surface==="network" ? model.network?.viewedGroup?.id || model.network?.activeScenarioId :
         surface==="inspect" ? (model.page?.complete && model.page.nodes.find(node=>node.ref===selection.ref)?.selector) || selection.ref :
         areaTask ? model.caseComposition?.viewId :
         surface.startsWith("exploration") ? model.exploration?.id || model.explorationFlow?.id : undefined;
-    const context = JSON.stringify([libraryContext,itemContext]);
+    const context = JSON.stringify([libraryContext,itemContext,model.draft?.logVersion]);
     if ((html !== contentSignature || context !== contentContext) && !inlineInsertion.deferRender(model,surface)) {
         closeItemMenu();
         cancelOrderDrag();
         const scrolls = ["node-list", "record-controls", "net-record-list", "net-detail-body", "case-files", "bdd-target-results",
-            "case-task-body","case-insert-results"]
+            "case-task-body","case-insert-results","rec-options"]
             .map(id => document.getElementById(id)).filter(Boolean)
             .map(el => ({id: el.id, top: el.scrollTop, left: el.scrollLeft, key: el.dataset.scrollKey}));
         const oldLog = captureLog(document.getElementById("live-step-log"));
@@ -1104,6 +1120,24 @@ function render() {
         }
     }
     restoreNetworkPosition(surface);
+    if (surface!=="review") reviewingStep=undefined;
+    else if (!model.busy && repair) {
+        if (reviewingStep?.id!==repair.id) {
+            toolContent.scrollTop=0;
+            document.getElementById("rec-review-title")?.focus({preventScroll:true});
+        }
+        if (reviewingStep?.selected!==repair.selected || reviewingStep?.id!==repair.id) {
+            const choice=root.querySelector('#rec-options [aria-pressed="true"]');
+            if (choice) choice.parentElement.scrollTop=choice.offsetTop-choice.parentElement.clientHeight/2;
+        }
+        reviewingStep=repair;
+    } else if (!model.busy && reviewingStep) {
+        const origin=root.querySelector(`[data-rec="open"][data-index="${reviewingStep.index}"]`) ||
+            root.querySelector('.rec-notice [data-rec="open"]') || root.querySelector('#recording-save-case:enabled, [data-rec="undo"]');
+        origin?.focus({preventScroll:true});
+        origin?.scrollIntoView({block:"nearest"});
+        reviewingStep=undefined;
+    }
     if (requestedCaptureFocus) {
         const capture = model.network?.capture;
         if (surface !== "network" || model.device !== requestedCaptureFocus.device ||
@@ -1146,6 +1180,13 @@ root.addEventListener("compositionend", event=>{
 });
 window.addEventListener("message",event=>receiveMessage(event.data));
 function receiveMessage(message) {
+    if (message.type==="state") {
+        if (waitingForPosition!==Boolean(message.decision)) {
+            waitingForPosition=Boolean(message.decision);
+            if (model) render();
+        }
+        return;
+    }
     if (message.type==="caseLibraryPreviewed") {
         if (pendingLibraryPreview!==message.id) return;
         pendingLibraryPreview=undefined;
@@ -1238,6 +1279,12 @@ function focusCaseWork(path, block="center") {
 function handleClick(event) {
     const control = event.target.closest("button");
     if (!control || control.disabled) return;
+    if (control.dataset.rec) {
+        if (!model.draft || model.busy || model.recording) return;
+        const message=reviewMessage(model.draft,control.dataset);
+        if (message) sendWorkbench(message);
+        return;
+    }
     if (control.dataset.logMove) {
         syncRecordingLog(captureLog(document.getElementById("live-step-log")),control.dataset.logMove);
         return;
@@ -1323,6 +1370,7 @@ function handleClick(event) {
         rememberCasePosition(control.closest("[data-case-step]")?.dataset.caseStep);
     }
     if (type==="toggleScreen") {
+        if (waitingForPosition || model.draft?.uncertain || model.draft?.review?.hasImage) return;
         previewHidden = !previewHidden;
         render();
         document.getElementById("station-screen").focus({preventScroll:true});
@@ -1468,6 +1516,11 @@ root.addEventListener("submit", event => {
 root.addEventListener("keydown",compositionKeydown);
 root.addEventListener("keydown", event => {
     if (event.defaultPrevented || event.isComposing || event.keyCode===229) return;
+    if (event.key==="Escape" && root.querySelector(".recording-repair")) {
+        event.preventDefault();
+        if (!event.repeat) root.querySelector('[data-rec="close"]')?.click();
+        return;
+    }
     if (event.target.id==="live-step-log") {
         const previous=captureLog(event.target);
         const move=logKey(event,previous);
@@ -1548,6 +1601,7 @@ document.addEventListener("keydown", event => {
     if (event.defaultPrevented || event.isComposing || event.keyCode===229 || event.altKey || event.shiftKey ||
         !(event.ctrlKey || event.metaKey) || event.key.toLowerCase()!=="s" || model?.tool!=="recordings" ||
         !(root.contains(event.target) || event.target===document.body)) return;
+    if (model.draft?.review) { event.preventDefault(); return; }
     const save = root.querySelector("#bdd-save, #recording-save-case");
     if (!save) return;
     event.preventDefault();

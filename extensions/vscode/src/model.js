@@ -110,7 +110,11 @@ function runView(record) {
             value === "failed" || value === "unknown");
         const status = condition ? detail.status || step.status :
             step.status === "completed" && failedVerification ? failedVerification : step.status;
-        const dispatched = detail.action?.dispatched ?? step.error?.dispatched ?? step.error?.details?.dispatched;
+        // Conflicting delivery receipts must never enable a retry.
+        const delivery = [detail.action?.dispatched,step.error?.dispatched,step.error?.details?.dispatched]
+            .filter(value=>value!=null);
+        const dispatched = delivery.some(value=>value!==delivery[0]) ||
+            (delivery[0]==="no" && detail.action?.status==="completed") ? "unknown" : delivery[0];
         const lookupFailed = ["TARGET_NOT_FOUND","AMBIGUOUS_TARGET","TARGET_AMBIGUOUS","TARGET_NOT_ACTIONABLE"].includes(errorCode);
         // The terminal lookup can capture a newer page than the one at step start.
         const failureFrame = step.kind==="command" && index===receipts.length-1 && dispatched==="no" && lookupFailed &&

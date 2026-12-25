@@ -1858,6 +1858,7 @@ async function previewRecorder(t,...answers) {
             if (screen.pressError) throw screen.pressError;
             return {observation:view};
         }
+        if (command==="claim" && screen.claim) await screen.claim();
         if (command === "schema") return {"x-harmony-plan-features":["deviceGesture"]};
         if (command === "run") {
             actions.push(["run",input.plan]);
@@ -1885,6 +1886,180 @@ async function previewRecorder(t,...answers) {
     const tap=(x=15)=>send({kind:"click",x,y:15});
     return {bench,tap,send,actions,prompts,screen,view,frame};
 }
+
+async function inlineRecorder(t){
+    const context=await previewRecorder(t);
+    const {bench}=context;
+    await bench.live.send({type:"ready",recordingReview:1});
+    await bench.send("startRecord",{location:"preview"});
+    const state=()=>bench.live.messages.findLast(m=>m.type==="state");
+    const decide=async(answer,id=state().decision?.id)=>bench.live.send({type:"recordDecision",id,answer});
+    async function prompt(x){
+        const result=context.tap(x);
+        await new Promise(setImmediate);
+        assert.ok(state().decision);
+        return {result};
+    }
+    const review=(action,fields={})=>bench.send("recordingReview",{revision:bench.state.draft.stepRevision||0,
+        id:bench.state.draft.review?.id,action,...fields});
+    return {...context,state,decide,prompt,review};
+}
+
+test("inline consent waits for the exact decision, respects cancellation and does not include UI state in JSON",async t=>{
+    const {bench,actions,prompt,decide,state,tap,prompts}=await inlineRecorder(t);
+    const first=await prompt(85);
+    const old=state().decision.id;
+    await decide("cancel");
+    assert.equal((await first.result).cancelled,true);
+    assert.equal(actions.length,0);
+    const second=await prompt(85);
+    await decide("once",old);
+    assert.notEqual(state().decision.id,old);
+    assert.equal(actions.length,0);
+    await decide("remember");
+    await second.result;
+    await tap(88);
+    await tap(15);
+    assert.equal(prompts.length,0);
+    assert.deepEqual(actions.map(a=>a[0]),["gesture","gesture","press"]);
+    assert.deepEqual(bench.state.draft.steps.map(s=>s.capture),["position","position",undefined]);
+    await bench.send("stopRecord");
+    await bench.send("savePlan");
+    assert.equal(bench.saved.steps.length,3);
+    assert.doesNotMatch(JSON.stringify(bench.saved),/capture|deferred|review|position|pixel|choices/);
+});
+
+test("a changed preview rejects a stale inline choice and closing the panel cancels unanswered input",async t=>{
+    const {bench,prompt,decide,actions,frame,screen}=await inlineRecorder(t);
+    const first=await prompt(70);
+    screen.pixel++;
+    await frame();
+    await decide("remember");
+    assert.ok((await first.result).error);
+    assert.equal(bench.state.draft.autoCoordinates,undefined);
+    const second=await prompt(70);
+    bench.close();
+    await second.result;
+    assert.deepEqual(actions,[]);
+});
+
+test("a delayed click from another image or a late frame during claim cannot activate a new screen",async t=>{
+    const {bench,prompt,decide,actions,frame,screen,state}=await inlineRecorder(t);
+    const {epoch,geometry,imageId}=bench.live.messages.findLast(m=>m.type==="frame");
+    screen.pixel++;
+    await frame();
+    await bench.live.send({type:"gesture",epoch,geometry,imageId,input:{kind:"click",x:15,y:15}});
+    assert.match(bench.live.messages.at(-1).error,/preview changed/);
+    const pending=await prompt(87);
+    screen.claim=async()=>{screen.pixel++; await frame();};
+    await decide("remember");
+    assert.match((await pending.result).error,/preview changed/);
+    assert.equal(state().autoCoordinates,false);
+    assert.deepEqual(actions,[]);
+});
+
+test("historic selection uses the original frame and frozen choices offline, supports undo and rejects stale events",async t=>{
+    const {bench,prompt,decide,view,actions,review}=await inlineRecorder(t);
+    const pending=await prompt(85);
+    await decide("once");
+    await pending.result;
+    view.nodes[0].id="changed";
+    await bench.send("stopRecord");
+    await review("open",{index:0});
+    const snapshot=bench.state.draft.review;
+    assert.equal(snapshot.hasImage,true);
+    assert.equal(snapshot.choices[0].label,"open");
+    assert.equal(snapshot.choices[0].locator,undefined);
+    assert.equal(bench.live.messages.findLast(m=>m.type==="recordedFrame").id,snapshot.id);
+    await review("point",{point:{x:81,y:14}});
+    assert.equal(bench.state.draft.review.noMatch,true);
+    await review("point",{point:{x:17,y:14}});
+    assert.equal(bench.state.draft.review.selected,snapshot.choices[0].id);
+    await review("apply",{choice:"forged"});
+    assert.equal(bench.state.draft.steps[0].capture,"position");
+    await review("apply");
+    assert.equal(bench.state.draft.steps[0].input.target.id,"open");
+    await review("undo");
+    assert.equal(bench.state.draft.steps[0].capture,"position");
+    await review("open",{index:0});
+    await review("keep",{id:snapshot.id});
+    assert.ok(bench.state.draft.review);
+    await review("keep");
+    await bench.send("savePlan");
+    assert.equal(actions.length,1);
+    assert.deepEqual(bench.saved.steps,[{command:"deviceGesture",input:{kind:"click",x:85,y:15}}]);
+});
+
+test("unknown preview outcomes pause the session and confirmation only records a step, never another tap",async t=>{
+    const {bench,tap,actions,state,screen}=await inlineRecorder(t);
+    screen.pressError=Object.assign(new Error("lost"),{details:{dispatched:"unknown"}});
+    assert.ok((await tap()).error);
+    const id=state().uncertain;
+    assert.ok(id);
+    await tap();
+    await bench.live.send({type:"stopRecord"});
+    assert.equal(bench.state.recording,true);
+    await bench.live.send({type:"recordOutcome",id:"wrong",happened:false});
+    assert.equal(state().uncertain,id);
+    await bench.live.send({type:"recordOutcome",id,happened:true});
+    await bench.live.send({type:"recordOutcome",id,happened:true});
+    assert.equal(bench.state.draft.steps.length,1);
+    assert.equal(bench.state.draft.steps[0].input.target.ref,undefined);
+    assert.equal(actions.length,1);
+    await tap();
+    await bench.live.send({type:"recordOutcome",id:state().uncertain,happened:false});
+    assert.equal(bench.state.draft.steps.length,1);
+    assert.equal(actions.length,2);
+});
+
+test("deferred phone touches stay ordered and require consent before saving with no second dispatch",async t=>{
+    let capture;
+    const {host,prompts}=coordinateChoices();
+    const bench=openWorkbench(async command=>{
+        if (command==="devices") return {devices:[{id:"phone"}]};
+        if (command==="start") return {observation:{frameId:"view",quality:{complete:true},nodes:[]}};
+        assert.ok(["detach","schema"].includes(command));
+        return {};
+    },{async startRecorder(options){capture=options;return {async stop(){}};},
+        async replayGesture(){assert.fail("no phone input expected");}},undefined,undefined,[],host);
+    t.after(()=>bench.deactivate());
+    await bench.live.send({type:"ready",recordingReview:1});
+    await bench.send("startRecord");
+    const touch=x=>capture.onStep({command:"deviceGesture",input:{kind:"click",x,y:10}});
+    touch(1);touch(2);
+    assert.deepEqual(bench.state.draft.steps.map(s=>s.capture),["pending","pending"]);
+    const epoch=bench.live.messages.findLast(m=>m.type==="state").epoch;
+    await bench.live.send({type:"keepPhonePositions",epoch,count:2});
+    touch(3);
+    await bench.send("restoreCoordinatePrompts");
+    touch(4);
+    await bench.send("stopRecord");
+    assert.equal(prompts.length,0);
+    assert.deepEqual(bench.state.draft.steps.map(s=>s.capture),["position","position","position","pending"]);
+    await bench.send("savePlan");
+    assert.equal(bench.saved,undefined);
+    await bench.send("recordingReview",{action:"open",revision:0,index:3});
+    const {id}=bench.state.draft.review;
+    await bench.send("recordingReview",{action:"skip",revision:0,id});
+    await bench.send("savePlan");
+    assert.deepEqual(bench.saved.steps.map(s=>s.input.x),[1,2,3]);
+    assert.doesNotMatch(JSON.stringify(bench.saved),/capture|pending|position/);
+});
+
+test("a verified combination can optimize an authorized fallback on stop and undo restores its original coordinates",async t=>{
+    const {bench,prompt,decide,review,view}=await inlineRecorder(t);
+    view.nodes=[["item","Blue"],["item","Green"],["another","Blue"]].map(([id,text],i)=>({
+        id,text,ref:"@b"+i,type:"Button",clickable:true,visible:true,enabled:true,bundleName:"demo",
+        bounds:{left:i*30,top:0,right:i*30+30,bottom:30}}));
+    const pending=await prompt(15);
+    await decide("once");
+    await pending.result;
+    await bench.send("stopRecord");
+    assert.equal(bench.state.draft.steps[0].capture,"optimized");
+    await review("undo");
+    assert.equal(bench.state.draft.steps[0].capture,"position");
+    assert.equal(bench.state.draft.steps[0].input.x,15);
+});
 
 function compositeControls() {
     const bounds=(left,right)=>({left,top:0,right,bottom:35});
@@ -2530,4 +2705,48 @@ test("phone layout retries are read-only, bounded and never backfill an earlier 
     assert.equal(prompts.length,1);
     assert.match(prompts[0].message,/could not be read/);
     assert.deepEqual(bench.state.draft.steps.map(s=>s.command),["press","deviceGesture","press"]);
+});
+
+test("workbench keeps the failed case and runs only the confirmed remainder after a locator miss",async t=>{
+    const selected={name:"Options",uri:"file:///recording.json"};
+    const press=id=>({command:"press",input:{target:{bundleName:"sample",id}}});
+    const plan={version:"1",steps:[press("open"),press("old"),{command:"back",input:{}}]};
+    const contents=JSON.stringify(plan), dispatched=[];
+    const observed={frameId:"miss",quality:{complete:true},nodes:[{id:"new",type:"Button",text:"Option",ref:"@2",
+        bundleName:"sample",clickable:true,visible:true,enabled:true,bounds:{left:0,right:80,top:0,bottom:40}}]};
+    const bench=openWorkbench(async (command,input)=>{
+        if (command==="devices") return {devices:[{id:"phone"}]};
+        if (command==="inspect" || command==="observe") return observed;
+        if (command==="run") {
+            dispatched.push(input.plan);
+            if (dispatched.length===1) return {status:"failed",observation:observed,steps:[
+                {kind:"command",command:"press",path:"steps[0]",status:"completed",result:{action:{dispatched:"acknowledged"}}},
+                {kind:"command",command:"press",path:"steps[1]",status:"failed",error:{code:"TARGET_AMBIGUOUS",details:{dispatched:"no"}}},
+            ]};
+            return {status:"completed",goalVerification:{status:"passed"}};
+        }
+        return {};
+    },{},undefined,selected,[],vscode=>{
+        vscode.workspace.fs.readFile=async()=>Buffer.from(contents);
+        vscode.workspace.openTextDocument=async uri=>({uri,getText:()=>contents});
+        vscode.window.showQuickPick=async choices=>choices[0];
+    });
+    t.after(()=>bench.deactivate());
+    await bench.send("devices");
+    await bench.send("view",{view:"workflow"});
+    await bench.send("caseRun",{runner:"workbench"});
+    const id=bench.state.run.entry.id;
+    assert.deepEqual(bench.state.resume,{id,step:2},bench.state.error);
+    await bench.send("caseResume",{id,phase:"choose"});
+    assert.equal(dispatched.length,1);
+    assert.equal(bench.state.resume.label,"Option",bench.state.error);
+    const confirm={id,phase:"continue",ref:bench.state.resume.token};
+    await bench.send("caseResume",confirm);
+    await bench.send("caseResume",confirm);
+    assert.equal(dispatched.length,2,bench.state.error);
+    assert.equal(dispatched[1].steps.length,2);
+    assert.equal(dispatched[1].steps[0].input.target.id,"new");
+    assert.deepEqual(bench.state.runs.map(e=>e.status),["completed","failed"]);
+    assert.deepEqual(bench.state.run.entry.resumeFrom,{id,step:2});
+    assert.equal(bench.state.resume.trial,bench.state.run.entry.id);
 });

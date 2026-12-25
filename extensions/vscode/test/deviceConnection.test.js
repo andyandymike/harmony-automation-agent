@@ -58,7 +58,7 @@ async function previewHarness(t) {
     global.acquireVsCodeApi = ()=>({postMessage:message=>messages.push(message)});
     t.after(()=>{ delete global.document; delete global.window; delete global.acquireVsCodeApi; });
     await loadView("liveDevice");
-    assert.deepEqual(messages.pop(),{channel:"live",type:"ready"});
+    assert.deepEqual(messages.pop(),{channel:"live",type:"ready",recordingReview:1});
     const update=(language,changes)=>events.message({data:{type:"state",language,text:messagesFor(language),
         epoch:9,connected:false,devices:[],streaming:false,tool:"recordings",...changes}});
     return { nodes, messages, update, picker, receive:data=>events.message({data}) };
@@ -70,6 +70,51 @@ test("live preview", async t => {
         () => checkRecovery(preview));
     await t.test("recording starts with elements and supports manual mode changes before and during a recording",
         () => checkRecordingModes(preview));
+    await t.test("inline recording choices are scoped to the pending request and a missed receipt is a separate decision",()=>{
+        const {nodes,update,messages}=preview;
+        const yes=nodes["decision-yes"], no=nodes["decision-no"], remember=nodes["decision-remember"];
+        const phone={connected:true,device:"A",devices:["A"],recording:true,draftLocation:"preview",draftFormat:"controls"};
+        update("zh-CN",{...phone,busy:true,decision:{id:"one",action:"Tap",issue:"recordingOverlap"}});
+        assert.equal(no.focused,true);
+        assert.equal(yes.disabled,false);
+        remember.checked=true;
+        yes.handlers.click();
+        assert.deepEqual(messages.pop(),{channel:"live",type:"recordDecision",id:"one",answer:"remember"});
+        update("en",{...phone,busy:true,decision:{id:"two"}});
+        assert.equal(remember.checked,false);
+        no.handlers.click();
+        assert.deepEqual(messages.pop(),{channel:"live",type:"recordDecision",id:"two",answer:"cancel"});
+        update("zh-CN",{...phone,uncertain:"lost"});
+        assert.ok(nodes.record.disabled && nodes["decision-option"].hidden);
+        yes.handlers.click();
+        assert.deepEqual(messages.pop(),{channel:"live",type:"recordOutcome",id:"lost",happened:true});
+        update("en",{...phone,draftLocation:"phone",phonePending:true,steps:4});
+        assert.ok(no.hidden);
+        yes.handlers.click();
+        assert.deepEqual(messages.pop(),{channel:"live",type:"keepPhonePositions",epoch:9,count:4});
+        update("en",phone);
+        assert.ok(nodes["record-decision"].hidden);
+    });
+    await t.test("the history canvas scales the original tap and ignores the live phone",async context=>{
+        const {nodes,update,messages,receive}=preview, canvas=nodes["recorded-frame"];
+        let released=false,box;
+        global.createImageBitmap=async()=>({close(){released=true;}});
+        context.after(()=>{ delete global.createImageBitmap; });
+        canvas.getContext=()=>({drawImage(){},strokeRect(...args){box=args;}});
+        canvas.getBoundingClientRect=()=>({left:0,top:0,width:300,height:400});
+        const review={id:"photo",revision:2,hasImage:true,selected:{left:20,top:20,right:40,bottom:60}};
+        update("en",{review,picking:true});
+        receive({type:"recordedFrame",id:"photo",width:100,height:200,mime:"image/jpeg",data:[]});
+        await new Promise(setImmediate);
+        assert.equal(canvas.hidden,false);
+        assert.deepEqual(box,[20,20,20,40]);
+        messages.length=0;
+        canvas.handlers.click({clientX:40,clientY:70});
+        canvas.handlers.click({clientX:100,clientY:70});
+        assert.deepEqual(messages,[{type:"recordingReview",action:"point",id:"photo",revision:2,point:{x:25,y:35}}]);
+        update("en",{});
+        assert.ok(released && canvas.hidden);
+    });
     await t.test("phone results retain the actual model independently of the next model choice", () => {
         const {nodes,update} = preview;
         const state = {connected:true, device:"A", devices:["A"], tool:"exploration", aiProvider:"copilot", copilotModel:"Next"};

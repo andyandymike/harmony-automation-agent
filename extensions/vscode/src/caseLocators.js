@@ -1,7 +1,7 @@
 "use strict";
 
 const { activeDialog, parseLocator, selectNodes } = require("../media/elementsLocator");
-const { buttonLabelTarget } = require("./controlRecording");
+const { buttonLabelTarget, controlTarget } = require("./controlRecording");
 
 const targetCommands = new Set(["press", "fill", "scroll", "wait"]);
 const capability = {press:"pressable", fill:"editable", scroll:"scrollable"};
@@ -122,6 +122,9 @@ function blockedByDialog(node, ancestors, dialog, containers) {
 }
 
 function skipPressDecoration(node, ancestors, frame, containers) {
+    // A verified radio may have its own per-frame accessibility ID. The
+    // picture picker should offer its row's stable caption only once.
+    if (node.ref && ancestors.some(parent=>parent.pressTarget?.indicatorRef===node.ref)) return true;
     if (node.pressable || node.editable) return false;
     const attrs = node.attributes;
     if (!node.text && !attrs?.description && !attrs?.hint &&
@@ -133,10 +136,15 @@ function skipPressDecoration(node, ancestors, frame, containers) {
     return owner.type==="Button" || Boolean(owner.pressTarget || frame.locator(owner,frame.parents(owner)));
 }
 
-function pressBounds(node, button, containers) {
-    // An option can have a separate radio button beside its caption. Keep
-    // the height of the row but never assign that button to the caption.
+function pressBounds(node, button, containers, nodes) {
     if (!button || node.type!=="Row" || !containers.has(node)) return node.bounds;
+    // Expand only if the live recorder would pick the same option at the radio.
+    if (node.pressTarget.indicatorRef) {
+        const b=nodes.find(n=>n.ref===node.pressTarget.indicatorRef)?.bounds;
+        if (b && controlTarget({nodes,complete:true},"press",{
+            x:Math.trunc((b.left+b.right)/2),y:Math.trunc((b.top+b.bottom)/2),
+        }).owner===node) return node.bounds;
+    }
     const {left,right} = button.node.bounds;
     return {...node.bounds,left,right};
 }
@@ -183,7 +191,7 @@ function observationsForStep(locator, sources, bundle) {
             const scope = selector.within?.id || selector.within?.description || selector.within?.text;
             const detail = [node.id,node.type,scope].filter(value=>value && value!==label).join(" · ").slice(0,210);
             choices.push({selector,source,label:String(label).slice(0,120),detail,
-                ...(live && hasScreenBounds(node) && {bounds:pressBounds(node,button,containers)})});
+                ...(live && hasScreenBounds(node) && {bounds:pressBounds(node,button,containers,nodes)})});
         }
     }
     return {choices, matches};

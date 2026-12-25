@@ -5,6 +5,39 @@ const {buttonLabelTarget,controlTarget} = require("../media/pressTarget");
 
 const controlCommands = new Map([["click","press"],["swipe","scroll"],["fling","scroll"],["typeText","fill"],["back","back"]]);
 
+// An empty button beside a caption can be an independent action. Only link
+// it to the row when a whole single-choice list identifies it as the radio.
+function linkRadioGroup(list, options, children) {
+    const items = (children.get(list.ref) || []).filter(n=>n.type==="ListItem" && n.visible!==false);
+    if (items.length<2 || items.length!==options.length ||
+        new Set(options.map(o=>o.item)).size!==items.length ||
+        options.filter(o=>o.row.attributes.checked===true).length!==1) return;
+    let layout;
+    for (const {row,indicator} of options) {
+        const b=indicator.bounds, r=row.bounds;
+        const marks=children.get(indicator.ref) || [];
+        const checked=row.attributes.checked;
+        if (typeof checked!=="boolean" || marks.length!==(checked ? 1 : 0) ||
+            !indicator.attributes.clickable || indicator.attributes.checkable || indicator.attributes.longClickable ||
+            indicator.editable || indicator.scrollable ||
+            b.left<r.left || b.right>r.right || b.top<r.top || b.bottom>r.bottom ||
+            b.right<=b.left || Math.abs(b.right-b.left-(b.bottom-b.top))>1) return;
+        if (checked) {
+            const mark=marks[0], m=mark.bounds;
+            if (!m || mark.id || mark.text || mark.attributes.description || mark.attributes.hint ||
+                m.left<b.left || m.right>b.right || m.top<b.top || m.bottom>b.bottom ||
+                m.left>=m.right || m.top>=m.bottom ||
+                Math.abs(m.left+m.right-b.left-b.right)>2 || Math.abs(m.top+m.bottom-b.top-b.bottom)>2) return;
+        }
+        const shape=[b.left-r.left,r.right-b.right,b.bottom-b.top,b.top+b.bottom-r.top-r.bottom];
+        layout ??= shape;
+        if (shape.some((v,i)=>Math.abs(v-layout[i])>1)) return;
+    }
+    // This association belongs to this snapshot only. The saved selector
+    // remains the unique scoped caption even if the selection later changes.
+    for (const {row,indicator} of options) row.pressTarget.indicatorRef=indicator.ref;
+}
+
 // Some buttons and modal list rows only expose a caption. Keep its press ref
 // paired with the scoped selector, while its parent owns the touch region.
 function linkButtonLabels(nodes) {
@@ -34,12 +67,14 @@ function linkButtonLabels(nodes) {
         if (button) increment(key(node,"Button"));
     }
     function increment(id) {counts.set(id,(counts.get(id)||0)+1);}
+    const groups=new Map();
     for (const button of buttons) {
         const option=button.type==="Row";
+        let item;
         if (option) {
-            let item=false, parent=byRef.get(button.parent);
+            let parent=byRef.get(button.parent);
             while (parent && parent!==dialog) {
-                if (parent.type==="ListItem") item=true;
+                if (parent.type==="ListItem" && !item) item=parent;
                 parent=byRef.get(parent.parent);
             }
             if (!parent || !item || dialog.bundle!==button.bundle) continue;
@@ -48,8 +83,7 @@ function linkButtonLabels(nodes) {
         let label,indicator;
         while (pending.length) {
             const child = pending.pop();
-            // An option may include an independent radio button beside its
-            // text. This does not make a tap on that button a tap on the row.
+            // Preserve the caption even if we cannot link the separate button.
             if (option && !indicator && child.type==="Button" && child.pressable && child.bounds &&
                 child.bundle===button.bundle && child.visible!==false && !child.id && !child.text &&
                 !child.attributes.description && !child.attributes.hint &&
@@ -87,7 +121,15 @@ function linkButtonLabels(nodes) {
         const locator={...scope,type:"Text",text:label.text,within};
         button.pressTarget={ref:label.ref,label:label.text,locator};
         if (!label.id) label.selector=locator;
+        const list=item && byRef.get(item.parent);
+        if (indicator && list?.type==="List" && item.visible!==false && button.visible!==false && button.bundle &&
+            button.attributes.hostWindowId===dialog.attributes.hostWindowId &&
+            button.attributes.displayId===dialog.attributes.displayId) {
+            if (!groups.has(list)) groups.set(list,[]);
+            groups.get(list).push({item,row:button,indicator});
+        }
     }
+    for (const [list,options] of groups) linkRadioGroup(list,options,children);
 }
 
 function phoneControlStep(page, step, control) {
@@ -97,11 +139,7 @@ function phoneControlStep(page, step, control) {
     if (kind !== "click") return {step,issue:"recordingGestureOnly"};
     if (!page || !control) return {step,issue:"recordingMissingTouch"};
     if (!page.complete) return {step,issue:"recordingIncompleteTree"};
-    const {bounds, ...attributes} = control;
-    const hits = hitsAt(page.nodes, step.input).filter(node =>
-        Object.entries(attributes).every(([field, value]) => node.attributes[field] === value ||
-            (field==="text" && bounds && control.type==="Button" && control.bundleName && node.pressTarget?.label===value)) &&
-        (!bounds || Object.entries(bounds).every(([edge, value]) => node.bounds[edge] === value)));
+    const hits=phoneTouchHits(page,step,control);
     if (!hits.length) return {step,issue:"recordingPickControl"};
 
     const {node, locator, owner, issue} = controlTarget(page, "press", step.input);
@@ -117,6 +155,21 @@ function phoneControlStep(page, step, control) {
     return {step:{command:"press", input:{target:locator}, label:node.editable ? node.id : node.label}};
 }
 
+function phoneTouchHits(page,step,control) {
+    const {bounds, ...attributes} = control;
+    const under=hitsAt(page.nodes,step.input);
+    // Some W1 reports expose the caption on the radio, not its Text sibling.
+    // Keep requiring the native label, app, type and exact bounds in this case.
+    const radio=control.text && bounds && control.bundleName && under.find(n=>
+        n.pressTarget?.indicatorRef && n.pressTarget.label===control.text);
+    return under.filter(node =>
+        Object.entries(attributes).every(([field, value]) => node.attributes[field] === value ||
+            (field==="text" && bounds && control.type==="Button" && control.bundleName && node.pressTarget?.label===value) ||
+            (field==="text" && radio && ((control.type==="Button" && radio.pressTarget.indicatorRef===node.ref) ||
+                (control.type==="Row" && node===radio)))) &&
+        (!bounds || Object.entries(bounds).every(([edge, value]) => node.bounds[edge] === value)));
+}
+
 function scrollDirection({x,y,toX,toY}) {
     const dx = toX - x, dy = toY - y;
     if (!dx && !dy) return;
@@ -130,4 +183,4 @@ function boundaryControls(page) {
             ({ref,id,type,label,editable,text,visible,selector,bundle,pressable,scrollable}));
 }
 
-module.exports = {controlCommands,controlTarget,phoneControlStep,scrollDirection,boundaryControls,linkButtonLabels,buttonLabelTarget};
+module.exports = {controlCommands,controlTarget,phoneControlStep,phoneTouchHits,scrollDirection,boundaryControls,linkButtonLabels,buttonLabelTarget};

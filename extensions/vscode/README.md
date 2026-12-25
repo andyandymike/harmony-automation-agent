@@ -8,10 +8,10 @@ Follow the [illustrated guide](https://github.com/andyandymike/harmony-automatio
 
 ## Install
 
-The `0.20.42` VSIX includes the Harmony Agent runtime. You can use the workbench without installing a separate CLI, wheel or pip package.
+The `0.20.45` VSIX includes the Harmony Agent runtime. You can use the workbench without installing a separate CLI, wheel or pip package.
 
 1. Install desktop VS Code 1.101 or later and Python 3.10+ on the computer that connects to your phone. For device access, install official HDC through the DevEco SDK or HarmonyOS Command Line Tools.
-2. In VS Code, choose **Extensions → Install from VSIX…** and select `harmony-agent-workbench-0.20.42.vsix`.
+2. In VS Code, choose **Extensions → Install from VSIX…** and select `harmony-agent-workbench-0.20.45.vsix`.
 3. Open a trusted workspace and click **Harmony Agent** in the Activity Bar. The workbench checks for installed tools. On a Mac, you can launch VS Code from Finder. Discovery checks common DevEco Studio, Homebrew and Python locations even when those tools are absent from PATH.
 
 ### Check or change detected paths
@@ -39,7 +39,7 @@ For a local build, clone the [project repository](https://github.com/andyandymik
 ```sh
 cd extensions/vscode
 npm run package
-code --install-extension ./harmony-agent-workbench-0.20.42.vsix
+code --install-extension ./harmony-agent-workbench-0.20.45.vsix
 ```
 
 If the `code` command is unavailable, install the generated VSIX from the Extensions menu. For a separate CLI to run from your terminal, follow the [standalone installation guide](https://github.com/andyandymike/harmony-automation-agent/blob/main/docs/installation.md).
@@ -108,15 +108,21 @@ Above the phone preview, choose **Auto** or **Preview only**, then select **Star
 
 Each recording starts in **Elements** mode. Switch to **Coordinates** above the preview before recording or while recording. Switching affects future steps only.
 
-If a tap cannot be matched to one element, choose **Use coordinates once** or **Use coordinates and don't ask again**. The second option still tries elements first and automatically uses coordinates for unmatched gestures until you finish this recording. Select **Ask again** above the preview to restore prompts sooner. Each new recording starts with prompts enabled.
+**In the preview**, an unmatched tap waits for your decision before it reaches the phone. Choose **Use position** or press Esc to cancel. Check the option to allow positions for the rest of this recording. The recorder still looks for an element first. Choose **Ask again** to restore prompts sooner. Each new recording starts with prompts enabled. Raw text and Home still require separate confirmation.
 
-Cancel skips the action in the preview. For a touch already made on the phone, Cancel leaves the step out of the recording. Sending raw text or going to the Home screen still requires separate confirmation in Elements mode.
+**On the phone**, unmatched touches have already happened. They stay in order as **Pending** while you continue. Review them when you finish or choose **Allow positions for pending and later unmatched touches**. If a preview action has an uncertain result, check the phone and confirm what happened. Neither answer sends the action again.
+
+**After recording**, the recorder can recover a unique element for an approved preview tap using the original page. Manual coordinates stay unchanged. Choose **Check step N** to review the tap, pick a control from the recorded image or list, keep the position or skip a pending touch. You can undo the latest change. Approved positions can be saved directly. Resolve pending phone touches before saving. Review and save do not operate the phone. Replay to verify the result.
+
+Recent review images stay in draft memory and are excluded from saved cases. Turn off `harmonyAgent.recordingSnapshots` before recording sensitive screens. When no reliable image is available, use the available control list or the position and skip options.
+
+**Continue from a failure** when the latest simple case run stopped at an unsent press, fill or scroll because of a locator error. Stay on that screen, select **Choose a replacement control**, check the control and remaining step count, then select **Continue from step N**. The partial run preserves the original failure and file. Review and save the changes, then run the whole case to verify it. Coordinate-only recordings, composed cases, rule groups and pytest runs are excluded.
 
 UiTest can provide touch-time control information from API 20. A workflow with both kinds of steps requires runtime `0.1.0a11` or later.
 
 When a row and its label share an ID, the recorder can distinguish them by type. For a button without an ID, it can use a unique text label inside the button. Replay these steps in the same app language. If a match is ambiguous, choose coordinates for that step or cancel.
 
-In a dialog with a list of options, tap the option text. A separate radio button may not have its own unique locator. In **Elements**, you can select a caption and add a press step for the enclosing control while keeping the caption selected for inspection.
+In a recognized single-choice dialog, tap the radio, caption or row to record the option by name. Independent buttons remain separate. In **Elements**, you can select a caption and add a press step for the enclosing control while keeping the caption selected for inspection.
 
 To send text, first focus the input field in the phone preview, then type or paste into **Keyboard** and send it. **Recent apps** uses the phone's gesture navigation. Pinch requires a device with multi-finger touch injection.
 

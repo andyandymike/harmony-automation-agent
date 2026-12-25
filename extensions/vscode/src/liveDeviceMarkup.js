@@ -62,6 +62,11 @@ function liveDeviceMarkup() {
                 <button type="button" id="preview-connection" aria-controls="stage">${icon("power")}<span></span></button>
             </div>
         </div>
+        <section id="record-decision" hidden aria-labelledby="decision-title">
+            <div role="status"><strong id="decision-title"></strong><p id="decision-detail"></p></div>
+            <label id="decision-option"><input type="checkbox" id="decision-remember"><span id="decision-scope"></span></label>
+            <div class="decision-actions"><button type="button" id="decision-yes"></button><button type="button" id="decision-no"></button></div>
+        </section>
         <div id="phone-controls" hidden>
             <div class="phone-actions">
                 <div id="phone-navigation" role="group">
@@ -79,6 +84,9 @@ function liveDeviceMarkup() {
             </form>
         </div>
         <div id="stage"><canvas id="screen" hidden></canvas>
+            <canvas id="tap-feedback" aria-hidden="true" hidden></canvas>
+            <canvas id="recorded-frame" hidden></canvas>
+            <span id="recorded-empty" role="status" hidden></span>
             <div id="element-picker" hidden><img id="element-photo" hidden alt=""><canvas id="element-overlay" tabindex="-1" aria-describedby="gesture-help"></canvas>
                 <span id="element-picker-message" role="status"></span></div>
             <div id="empty">

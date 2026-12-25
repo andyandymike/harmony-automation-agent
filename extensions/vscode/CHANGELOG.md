@@ -1,5 +1,22 @@
 # Harmony Agent for VS Code changelog
 
+## 0.20.45
+
+- Keep recording in Elements mode. Approve a missed preview tap inline, cancel it, or allow positions for the rest of this recording. Unmatched physical touches stay in order for review without replaying them.
+- Review uncertain steps on the original screen when available. Choose another control, keep the position, skip a pending touch or undo the last change. The recorder can recover a verified element from an approved preview tap. Manually chosen coordinates stay unchanged.
+- Keep recent review images in draft memory only. Turn off `harmonyAgent.recordingSnapshots` before recording sensitive screens.
+- Pause when a phone action has an uncertain result. Confirm what happened on the phone without sending the action again.
+- For eligible locator failures in a simple case, reselect the control and run just the remaining steps. This separate run preserves the failed report and leaves the original file unchanged.
+
+## 0.20.44
+
+- Offer a verified option only once when reselecting a case step or adding a press from Elements, even when the radio has its own accessibility ID.
+
+## 0.20.43
+
+- Record a single-choice dialog option by clicking its radio, caption or row in the preview. When the group can be verified, all three use the same unique option text for playback, element actions and case editing.
+- Keep unrelated buttons separate and ask before falling back to coordinates when an option cannot be verified.
+
 ## 0.20.42
 
 - Select **Preview only** before recording to skip phone touch monitoring. **Auto** still accepts the first interaction on either screen.

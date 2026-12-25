@@ -37,6 +37,10 @@ function controlTarget(page, command, point) {
         if (eligible.some(item=>!path.has(item))) return {issue:"recordingOverlap"};
         node = eligible[0];
         if (!node || node.type==="Dialog") return {issue:command === "scroll" ? "recordingScrollControl" : "recordingNoControl"};
+        if (command==="press" && node.type==="Button" && node.ref && eligible[1]?.pressTarget?.indicatorRef===node.ref) {
+            if ([...path].some(n=>n.attributes.enabled===false || n.visible===false)) return {issue:"recordingPickControl"};
+            node=eligible[1];
+        }
         if (command==="press" && [...path].some(n=>n.type==="Dialog") &&
             !node.pressTarget && !node.id && !node.text && !node.attributes.hint && !node.attributes.description)
             return {issue:"recordingPickControl"};
@@ -55,7 +59,9 @@ function controlTarget(page, command, point) {
 function indirectPress(page, source) {
     if (!page?.complete || !source?.bounds || source.editable || source.scrollable) return;
     const path = [source,...ancestors(page.nodes,source).reverse()];
-    const owner = path.find(n=>n.pressable || n.editable || n.scrollable || n.type==="Button");
+    let owner = path.find(n=>n.pressable || n.editable || n.scrollable || n.type==="Button");
+    if (owner?.ref && owner.type==="Button")
+        owner=path.find(n=>n.pressTarget?.indicatorRef===owner.ref) || owner;
     if (!owner?.pressable || owner.editable || owner.scrollable || !owner.bounds ||
         (owner===source && !owner.pressTarget) ||
         path.some(n=>n.visible===false || n.attributes.enabled===false)) return;
@@ -81,6 +87,8 @@ function indirectPress(page, source) {
 // the center independently of the selector, including hand-written locators.
 function canPressDirect(page,node) {
     if (!page || !node?.pressable || node.type==="Dialog") return false;
+    if (node.type==="Button" && node.ref && ancestors(page.nodes,node).some(n=>n.pressTarget?.indicatorRef===node.ref))
+        return false;
     const content=dialogContent(page.nodes);
     if (content && !content.has(node)) return false;
     const disabled = n=>n.visible===false || n.attributes?.enabled===false;

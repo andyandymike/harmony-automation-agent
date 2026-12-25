@@ -3,6 +3,8 @@
 const { openLiveDisplay } = require("./liveDisplay");
 const { validateGesture } = require("./deviceRecorder");
 const { projectHdc } = require("./projectRuntime");
+const { randomUUID } = require("node:crypto");
+const { confirmOutcome, frozenFrame } = require("./recordingJournal");
 
 class LiveDevicePanel {
     constructor(workbench, panel) {
@@ -19,6 +21,40 @@ class LiveDevicePanel {
         this.sync();
     }
 
+    snapshot() {
+        const feed=this.feed;
+        if (!feed || !this.latestScreen || !this.reviewRecording ||
+            this.workbench.config?.get("recordingSnapshots",true)===false) return;
+        return {data:this.latestScreen,width:feed.width,height:feed.height,mime:feed.mime};
+    }
+
+    // Phone touches arrive after the event. Only pair a native target with
+    // an image which stayed unchanged across the tree read and later refreshes.
+    phoneImageKey(beforeRead) {
+        if (beforeRead===this.screenRevision && this.feed?.samples && this.snapshot())
+            return {revision:beforeRead,samples:this.feed.samples};
+    }
+
+    phoneImage(key) {
+        // Two display captures may already be in flight at the end of a read.
+        if (key && key.revision===this.screenRevision && this.feed?.samples>=key.samples+3)
+            return this.snapshot();
+    }
+
+    askLocation(prompt) {
+        if (this.stopped || !this.panel.visible || this.decision) return;
+        return new Promise(resolve=>{
+            this.decision={prompt:{...prompt,id:randomUUID()},resolve};
+            this.sync();
+        });
+    }
+
+    cancelDecision(answer) {
+        const pending=this.decision;
+        this.decision=undefined;
+        pending?.resolve(answer);
+    }
+
     sync() {
         if (!this.ready || this.stopped) return;
         const { state, text, language } = this.workbench;
@@ -31,7 +67,10 @@ class LiveDevicePanel {
         const caseTargets = state.caseReview?.stepTargets;
         const caseExploration = state.tool==="exploration" && state.caseComposition?.mode==="explore";
         const casePicking = available && state.tool==="recordings" && caseTargets?.picture?.device===this.device;
-        const picking = casePicking || (available && state.tool==="inspect" && state.elements?.picking===true);
+        const review=state.tool==="recordings" && state.draft?.review;
+        const picking = Boolean(review || casePicking || (available && state.tool==="inspect" && state.elements?.picking===true));
+        if (this.decision && (!this.panel.visible || !available || this.error || picking || !state.recording))
+            this.cancelDecision();
         const wanted = this.panel.visible && !this.error && available ? this.device : undefined;
         if (this.feed?.device !== wanted) {
             this.retire();
@@ -53,6 +92,11 @@ class LiveDevicePanel {
             caseEditing: Boolean(state.caseReview), caseExploration, focusPreview: Boolean(this.focusPreview),
             recording: Boolean(state.recording), draftLocation: state.draft?.location, draftFormat: state.draft?.stepFormat,
             autoCoordinates: Boolean(state.recording && state.draft?.autoCoordinates),
+            decision:this.decision?.prompt, uncertain:state.draft?.uncertain,
+            review:review ? {id:review.id,revision:state.draft.stepRevision||0,point:review.point,
+                hasImage:review.hasImage,selected:review.choices.find(c=>c.id===review.selected)?.bounds} : undefined,
+            phonePending:state.recording && state.draft?.location==="phone" &&
+                !state.draft.autoCoordinates && state.draft.steps.some(s=>s.capture==="pending"),
             phoneRecordingUnavailable: Boolean(state.draft?.phoneUnavailable),
             steps: state.draft?.steps.length, language, text,
             aiProvider: this.workbench.aiProvider, copilotModel: this.workbench.copilotModel, activeCopilotModel:this.workbench.activeCopilotModel,
@@ -61,10 +105,18 @@ class LiveDevicePanel {
                 (state.aiResults.phone?.key === state.device ? state.aiResults.phone : undefined),
             focusTask: Boolean(this.focusTask),
         });
+        if (this.sentReview!==review?.id) {
+            this.sentReview=review?.id;
+            const photo=review && frozenFrame(state.draft);
+            if (photo) void this.panel.webview.postMessage({type:"recordedFrame",id:review.id,
+                width:photo.width,height:photo.height,mime:photo.mime,
+                data:photo.data.buffer.slice(photo.data.byteOffset,photo.data.byteOffset+photo.data.byteLength)});
+        }
         this.focusTask = this.focusPreview = false;
     }
 
     retire() {
+        this.cancelDecision();
         const feed = this.feed;
         this.feed = undefined;
         this.requestedFrame = undefined;
@@ -90,6 +142,38 @@ class LiveDevicePanel {
         if (this.stopped) return;
         const bench = this.workbench;
         switch (message.type) {
+            case "recordDecision":
+                if (this.decision && this.decision.prompt.id===message.id) {
+                    this.cancelDecision(["remember","once"].includes(message.answer) ? message.answer : undefined);
+                    this.sync();
+                }
+                break;
+            case "recordOutcome": {
+                const draft=bench.state.draft;
+                if (!bench.state.busy && confirmOutcome(draft,message.id,message.happened)) {
+                    bench.state.page=bench.state.liveImage=undefined;
+                    bench.state.error="";
+                    bench.lastScreenStepAt=undefined;
+                    if (!bench.state.recording && !draft.steps.length) {
+                        bench.state.draft=undefined;
+                        bench.state.mode="recordings";
+                    }
+                    bench.publish();
+                }
+                break;
+            }
+            case "keepPhonePositions": {
+                const draft=bench.state.draft;
+                if (bench.state.recording && draft?.location==="phone" && draft.deferred &&
+                    !bench.state.busy && message.epoch===this.epoch && message.count===draft.steps.length &&
+                    draft.steps.some(s=>s.capture==="pending")) {
+                    for (const step of draft.steps) if (step.capture==="pending") step.capture="position";
+                    draft.logVersion=(draft.logVersion||0)+1;
+                    draft.autoCoordinates=true;
+                    bench.publish();
+                }
+                break;
+            }
             case "refresh":
                 await bench.listDevices();
                 break;
@@ -228,9 +312,11 @@ class LiveDevicePanel {
             // Fresh frames are still required for touch. Compare their content so
             // an unchanged live screen can keep its paired inspector snapshot.
             const identical = this.latestScreen?.equals(data);
+            feed.samples=(feed.samples||0)+1;
             if (!identical) {
                 this.latestScreen = data;
                 this.screenRevision = Symbol();
+                feed.changedAt=(feed.imageId||0)+1;
             }
             if (!feed.geometry || feed.width !== width || feed.height !== height) {
                 feed.geometry++;
@@ -244,6 +330,7 @@ class LiveDevicePanel {
                 return;
             }
             feed.imageId = (feed.imageId || 0) + 1;
+            feed.mime=mime;
             void this.panel.webview.postMessage({ type: "frame", epoch, geometry: feed.geometry, imageId:feed.imageId,
                 width, height, mime, data: data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) });
         } catch (error) {
@@ -265,7 +352,11 @@ class LiveDevicePanel {
                 validateGesture(message.input, feed);
                 const anchor = message.input.kind === "swipe" && this.workbench.recordingControls ? message.anchor : undefined;
                 if (anchor) validateGesture({kind:"click",x:anchor.x,y:anchor.y},feed);
-                const action = this.workbench.sendLiveGesture(feed.device, message.input, current, this.sessions, anchor);
+                if (this.workbench.recordingControls && message.input.kind==="click" && message.imageId!==undefined &&
+                    (!Number.isInteger(message.imageId) || message.imageId<feed.changedAt || message.imageId>feed.imageId))
+                    throw new Error(this.workbench.text.recordingScreenChanged);
+                const photo=this.workbench.state.recording && this.snapshot();
+                const action = this.workbench.sendLiveGesture(feed.device, message.input, current, this.sessions, anchor, photo);
                 this.input = action;
                 try { error = await action; } finally { if (this.input === action) this.input = undefined; }
             } catch (failure) {

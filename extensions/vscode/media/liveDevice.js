@@ -2,6 +2,7 @@ import { vscode } from "./bridge.js";
 import { updateWorkspaceRail } from "./workspaceRail.js";
 import { installLiveGestures } from "./liveGestures.js";
 import { deviceConnection } from "./recordingWorkspace.js";
+import { decisionView, recordedFrame, markTap } from "./recordingDecision.js";
 
 const byId = id => document.getElementById(id);
 const postLive = message => vscode.postMessage({ ...message, channel: "live" });
@@ -25,7 +26,7 @@ let lastTap;
 
 function canTouch() {
     return frame?.epoch === state?.epoch && state?.streaming && !state.disconnected && !state.error &&
-        !state.picking && !state.busy && !sending && !changingMode &&
+        !state.picking && !state.uncertain && !state.decision && !state.busy && !sending && !changingMode &&
         (!state.draftLocation || (state.recording && state.draftLocation !== "phone"));
 }
 
@@ -83,7 +84,9 @@ function status() {
     const recordingControls = recordingHere && state.draftFormat === "controls";
     const waiting = frame ? t.liveRefreshing : t.liveConnecting;
     const device = deviceConnection(state,t);
-    status.textContent = state.picking ? t.stationFrozenScreen : device.kind!=="connected" ? device.status :
+    status.textContent = state.review ? t.recordOffline : state.uncertain ? t.recordPaused :
+        state.picking ? t.stationFrozenScreen : device.kind!=="connected" ? device.status :
+        sending && state.recording && !state.decision ? t.recordPendingAction :
         frame?.epoch !== state.epoch ? waiting :
         state.recording && state.draftLocation === "phone" ? t.recordPhoneActive :
         !canTouch() && !sending ? t.liveViewOnly : t.liveOn;
@@ -103,7 +106,7 @@ function status() {
         recordingHere ? t.stationRecordedTextHelp : t.stationPhoneTextHelp;
     const record = byId("record");
     record.hidden = !(state.recording || canOfferRecording());
-    record.disabled = Boolean(changingMode || state.busy || (!state.recording && !state.connected));
+    record.disabled = Boolean(changingMode || state.busy || state.uncertain || (!state.recording && !state.connected));
     recordSource.hidden = record.hidden || state.recording || Boolean(state.casePicking);
     recordSource.disabled = record.disabled || Boolean(sending);
     byId("recording-mode").hidden = record.hidden || Boolean(state.casePicking);
@@ -122,7 +125,7 @@ function status() {
     notice.hidden = !state.recording || !notice.textContent || state.casePicking;
     byId("coordinate-fallback").hidden = !state.recording || !state.autoCoordinates || format !== "controls" || state.casePicking;
     byId("restore-coordinate-prompts").disabled = modeButtons.controls.disabled;
-    byId("preview-actions").hidden = state.casePicking;
+    byId("preview-actions").hidden = Boolean(state.casePicking || state.review);
     const reconnect = connectionAction()==="reconnect";
     connection.disabled = !state.connected || state.busy || ((state.recording || state.captureActive) && !reconnect);
     connection.title = state.captureActive && !reconnect ? t.stationCaptureLock : "";
@@ -191,6 +194,9 @@ function update(message) {
     if (switchedDevice || (state?.recording && !message.recording)) nextRecordingFormat = "controls";
     if (!message.busy) changingMode = false;
     state = message;
+    decisionView(state);
+    if (state.decision || state.uncertain || state.review) feedback();
+    if (!state.recording || state.review || epochChanged) markTap();
     const t = state.text;
     byId("recording-mode-label").textContent = t.recordingMode;
     if (switchedDevice) recordSource.value = "auto";
@@ -204,7 +210,7 @@ function update(message) {
     byId("restore-coordinate-prompts").textContent = t.recordRestorePrompts;
     modeButtons.coordinates.textContent = t.recordFormatCoordinates;
     modeButtons.coordinates.title = t.recordCoordinatesHelp;
-    byId("live-title").textContent = t.stationPreview;
+    byId("live-title").textContent = state.review ? t.recordHistory : t.stationPreview;
     buttonText("back", t.phoneBack);
     buttonText("home", t.home);
     buttonText("recents", t.recents);
@@ -259,11 +265,14 @@ async function draw(message) {
 window.addEventListener("message", ({ data }) => {
     if (data.type === "state") update(data);
     if (data.type === "frame") void draw(data);
+    if (data.type === "recordedFrame") void recordedFrame(data);
     if (data.type === "gestureResult" && state?.epoch === data.epoch) {
         const sent = !data.error && !data.cancelled;
         if (sent && sending?.tap && sending.geometry === frame?.geometry && !state.picking) lastTap = sending.tap;
         resolveSend(sent);
-        feedback(data.error || (data.cancelled ? state.text.recordingSkipped : state.text.liveSent), Boolean(data.error));
+        markTap();
+        if (!state.uncertain)
+            feedback(data.error || (data.cancelled ? state.text.recordingSkipped : state.text.liveSent), Boolean(data.error));
         status();
     }
 });
@@ -289,19 +298,22 @@ function resolveSend(ok) {
     action?.resolve(ok);
 }
 
-function send(input, anchor) {
+function send(input, anchor, imageId) {
     if (!canTouch()) return Promise.resolve(false);
     let resolve;
     const done = new Promise(finish => { resolve = finish; });
     const tap = ["click","doubleClick","longClick"].includes(input.kind) ? {x:input.x, y:input.y} : undefined;
     sending = { done, resolve, tap, geometry:frame.geometry };
+    if (state.recording) markTap(frame,tap);
     feedback(state.text.liveSending);
     status();
-    postLive({ type: "gesture", epoch: frame.epoch, geometry: frame.geometry, input, anchor });
+    postLive({ type: "gesture", epoch: frame.epoch, geometry: frame.geometry, imageId:imageId??frame.imageId, input, anchor });
     return done;
 }
 
-const gestures = installLiveGestures(screenCanvas, { canTouch, point, getFrame: () => frame, send });
+const gestures = installLiveGestures(screenCanvas, { canTouch, point, getFrame: () => frame, send,
+    onPress:at=>{if(state.recording) markTap(frame,at);},
+    onRelease:()=>{if(!sending) markTap();} });
 
 // A tap may be waiting for its second click. Finish it before menu actions
 // or the boundary of a recording.
@@ -384,4 +396,4 @@ byId("record").addEventListener("click", () => void afterGestures(() => {
             ...(recordSource.value==="preview" && {location:"preview"}) });
     }
 }));
-postLive({ type: "ready" });
+postLive({ type: "ready",recordingReview:1 });

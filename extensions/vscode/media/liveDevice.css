@@ -142,6 +142,26 @@ body.vscode-light #live-device {
 }
 #live-device #screen { display: block; width: 100%; height: 100%; min-height: 0; min-width: 0; object-fit: contain; touch-action: none; user-select: none; }
 #live-device #screen[data-touch="true"] { cursor: pointer; }
+#live-device #tap-feedback {
+    position:absolute; pointer-events:none; top:var(--preview-inset); left:var(--preview-inset);
+    width:calc(100% - 2 * var(--preview-inset)); height:calc(100% - 2 * var(--preview-inset)); object-fit:contain;
+}
+#live-device #recorded-frame { display:block; min-width:0; min-height:0; width:100%; height:100%; object-fit:contain; cursor:crosshair; }
+#live-device #recorded-empty { text-align:center; color:var(--monitor-muted); padding:12px; font-size:13px; }
+#live-device #record-decision { background:#3d3427; color:#fff0d8; padding:10px 13px; font-size:12px; line-height:1.5; }
+#live-device #record-decision strong { font-size:13px; }
+#live-device #record-decision p { margin-top:3px; overflow-wrap:anywhere; }
+#live-device #decision-option { display:flex; align-items:flex-start; gap:6px; margin-top:7px; }
+#live-device #decision-remember { width:14px; height:14px; margin:2px 0; flex:none; }
+#live-device .decision-actions { display:flex; flex-wrap:wrap; margin-top:9px; gap:6px; }
+#live-device .decision-actions button { color:inherit; background:transparent; border:1px solid #ac9d80; padding:4px 9px; border-radius:5px; }
+#live-device #decision-yes { background:#ffd89c; color:#30230e; border-color:transparent; font-weight:600; }
+#live-device .decision-actions button:hover { filter:brightness(1.1); }
+#live-device #live-preview:has(#record-decision:not([hidden])) #stage { min-height:130px; }
+#live-device #live-preview:has(#record-decision:not([hidden])) #phone-controls { display:none; }
+#live-device #live-preview[data-decision="phone"] #phone-controls { display:block; }
+#live-device #live-preview[data-decision="phone"] #record-decision { background:var(--monitor-rail); color:var(--monitor-ink); }
+#live-device #live-preview[data-decision="phone"] #decision-yes { background:transparent; color:#bde9da; padding:0; text-decoration:underline; }
 #live-device #empty { min-width: 0; width: min(100%, 35ch); text-align: center; color: var(--monitor-muted); overflow-wrap: anywhere; }
 #live-device .connect-drawing { display: none; margin: 0 auto 12px; }
 #live-device #empty[data-offline="true"] .connect-drawing { display: block; }

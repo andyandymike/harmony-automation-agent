@@ -25,6 +25,11 @@ export function caseHistoryEntries(runs=[]) {
 
 export function caseRunStatus(run, language) {
     const w = words(language), status = run?.status;
+    if (run?.resumeFrom) {
+        const {step}=run.resumeFrom;
+        const result=status==="passed" ? "completed" : status;
+        return w(`From step ${step} · `,`第 ${step} 步起续跑 · `)+(Object.hasOwn(statusLabels,result) ? w(...statusLabels[result]) : w("Unknown","状态未知"));
+    }
     if (run?.source === "device") {
         if (status === "completed") return w("Replay complete", "回放完成");
         if (status === "unknown") return w("Replay unconfirmed", "回放未确认");

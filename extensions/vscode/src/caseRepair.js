@@ -17,6 +17,7 @@ const {requestRecords,gatewayIssue} = require("./aiEvidence");
 const {upstreamOrigin} = require("./networkGateway");
 const {timeRange} = require("./networkController");
 const {reviewCaseFailure} = require("./caseFailure");
+const {CaseResume} = require("./caseResume");
 
 const sourceDigest = text => createHash("sha256").update(text).digest("hex");
 const at = (obj, keys) => keys.reduce((part,key) => part?.[key], obj);
@@ -322,6 +323,7 @@ class CaseRepair {
     constructor(bench, vscode) {
         this.b = bench;
         this.v = vscode;
+        this.resume = new CaseResume(this);
         this.storage = bench.context?.workspaceState;
         this.history = new Map(this.storage?.get("caseRepairs",[]) || []);
         for (const {view} of this.history.values()) if (view.stage==="verifying") {
@@ -339,7 +341,7 @@ class CaseRepair {
     }
     reportState(run) {
         const original = this.verifyingReport;
-        if (!original) return {run};
+        if (!original) return {run,resume:this.resume.view(run)};
         const trial = run?.entry.repairOf===original.entry.id ? run : undefined;
         const active = trial?.steps?.findLast(step=>step.status==="running");
         return {
@@ -365,6 +367,9 @@ class CaseRepair {
     }
     async show(run) {
         const entry = run.entry;
+        // A passing suffix is never a passing original case, including after
+        // reloading the underlying runtime receipt from history.
+        if (entry.resumeFrom && entry.status==="passed") run.status=entry.status="completed";
         const original = entry.repairOf || entry.id;
         const saved = this.history.get(original);
         if (saved && (!entry.repairOf || saved.view.trial===entry.id || saved.view.stage==="verifying")) {
@@ -379,7 +384,7 @@ class CaseRepair {
             return;
         }
         this.pending = this.b.state.repair = undefined;
-        if (entry.repairOf || entry.source==="device" || entry.source==="pytest") return;
+        if (entry.resumeFrom || entry.repairOf || entry.source==="device" || entry.source==="pytest") return;
         const failure = reviewCaseFailure(run);
         if (failure?.kind!=="assertion") return;
         const step = run.steps[failure.index];
@@ -420,7 +425,7 @@ class CaseRepair {
     async prepare(input) {
         const {run,step,page,livePage,failure} = input, original = run.entry;
         const caseName = stepEvidence({control:original.plan?.name})?.control;
-        if (original.repairOf || original.source==="device" || !step || !["locator","page","assertion"].includes(failure.kind))
+        if (original.resumeFrom || original.repairOf || original.source==="device" || !step || !["locator","page","assertion"].includes(failure.kind))
             return {caseName};
         let doc, file, source;
         try {

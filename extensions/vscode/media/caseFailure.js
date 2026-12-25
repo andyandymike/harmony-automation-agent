@@ -29,7 +29,7 @@ const unavailable = {
 };
 
 export function failureView(review, runId, language, {stepTitle, expected, actual, ai, aiOutput, stop, disabled, repair,
-    repairKind, runner, canReadLive, evidence, request, manualEdit} = {}) {
+    repairKind, runner, canReadLive, evidence, request, manualEdit, resume} = {}) {
     if (!review) return "";
     const w = (en, zh) => /^zh/i.test(language) ? zh : en;
     const [name, cn, next, nextCn] = guidance[review.kind] || guidance.unknown;
@@ -46,8 +46,14 @@ export function failureView(review, runId, language, {stepTitle, expected, actua
         !["sourceChanged","sourceUnavailable","groupChanged"].includes(ai.reason);
     const analyze = primary => button(analyzed ? w("Analyze again","重新分析") : w("Analyze failure with AI","用 AI 分析失败"),
         "diagnoseFailure",{"data-id":runId},primary);
+    const canResume = !repair && !stop && review.kind==="locator" && resume?.id===runId && Boolean(resume?.step);
+    const choose = primary => button(primary ? w("Choose a replacement control","重新选择控件") : w("Change control","更换控件"),
+        "caseResume",{"data-id":runId,"data-phase":"choose"},primary);
     let primary = stop || "";
-    if (!repair && !primary) {
+    if (canResume) {
+        primary = resume.token ? button(w(`Continue from step ${resume.step}`,`从第 ${resume.step} 步继续`),
+            "caseResume",{"data-id":runId,"data-phase":"continue","data-target":resume.token},true)+choose(false) : choose(true);
+    } else if (!repair && !primary) {
         if (rerun) primary=button(w("Rerun original case","重跑原用例"),"caseRun",{"data-from-run":true,"data-runner":runner},true);
         else if (live) primary=button(w("Use current phone screen to analyze","用手机当前画面补充分析"),
             "diagnoseFailure",{"data-id":runId,"data-phase":"live"},true);
@@ -55,14 +61,19 @@ export function failureView(review, runId, language, {stepTitle, expected, actua
     }
     const records = ai?.recommendation==="inspectRequest" && ai.evidence?.find(item=>item.kind==="http")?.records;
     const related = request || (records?.length===1 ? {...records[0],path:records[0].route} : undefined);
-    const extra = [!stop && (repairKind==="upstream" || !repair && (rerun || live)) ? analyze(false) : "", !repair && manualEdit]
+    const extra = [!stop && (canResume || repairKind==="upstream" || !repair && (rerun || live)) ? analyze(false) : "", !repair && manualEdit]
         .filter(Boolean).join("");
+    const prompt = !canResume ? "" : resume.token ? `<p>${w("Selected control","已选控件")} <strong>${h(resume.label)}</strong></p>
+        <p>${h(w(`Run ${resume.remaining} remaining ${resume.remaining===1 ? "step" : "steps"}, including this one. Earlier steps will be skipped and the case file will stay unchanged.`,
+            `将执行含当前步骤在内的剩余 ${resume.remaining} 步。此前步骤不会重复执行，原用例文件保持不变。`))}</p>` :
+        `<p>${h(w(`Step ${resume.step} was not sent to the phone. Stay on this screen and choose the intended control before continuing.`,
+            `第 ${resume.step} 步尚未发送给手机。请停留在当前页面，重新选择控件后即可从此步继续。`))}</p>`;
     const analysis = analyzed ? `<div class="case-diagnosis">
         <p><strong>${w("Finding","发现")}</strong> ${h(ai.answer)}</p>
         ${ai.fromSavedEvidence ? `<small>${w("Prepared from the saved run evidence.","根据已保存的运行证据生成。")}</small>` : ""}
         ${!repair ? `<p>${h(ai.next)}</p>` : ""}
         ${!repair && unavailable[ai.reason] ? `<small>${h(w(...unavailable[ai.reason]))}</small>` : ""}</div>` :
-        !repair ? `<p>${h(w(next,nextCn))}</p>` : "";
+        !repair && !canResume ? `<p>${h(w(next,nextCn))}</p>` : "";
     const relatedRequest = related ? `<p><code>${h(related.method+" "+related.path)}</code> · HTTP ${h(related.status)}</p>
         <div class="toolbar">${button(w("Open in Network","在网络调试中打开"),"networkEvidenceRecord",{"data-id":related.id})}</div>` : "";
     return `<section class="case-failure" data-disclosure-owner="${h(runId)}" aria-labelledby="case-failure-title"><header>
@@ -71,7 +82,7 @@ export function failureView(review, runId, language, {stepTitle, expected, actua
         ${context ? `<p class="case-failure-context">${h(context)}</p>` : ""}
         ${facts.length ? `<dl class="case-step-facts">${facts.map(([label,value])=>
             `<div><dt>${h(label)}</dt><dd>${h(typeof value==="string" ? value : JSON.stringify(value))}</dd></div>`).join("")}</dl>` : ""}
-        ${analysis}${repair || ""}
+        ${analysis}${prompt}${repair || ""}
         ${primary ? `<div class="toolbar case-failure-actions">${primary}</div>` : ""}
         ${review.code || evidence || relatedRequest ? `<details id="case-original-evidence" class="case-repair-details">
             <summary>${w("Original failure evidence","原失败证据")}</summary>

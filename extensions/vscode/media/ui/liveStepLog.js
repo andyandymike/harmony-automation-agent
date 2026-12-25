@@ -1,4 +1,5 @@
 import { actionButton, escapeHtml as h } from "./controls.js";
+import { stepBadge } from "./recordingReview.js";
 
 const pageSize = 40;
 
@@ -55,6 +56,7 @@ export function updateLog(log, nav, previous, steps, describe, w, move) {
     const {start,end,total,top}=page;
     const lang=w("en","zh");
     const reuse=previous && previous.list.lang===lang && start>=previous.start &&
+        previous.list.captures?.every((value,i)=>value===steps[previous.start+i]?.capture) &&
         previous.total<=total && start<previous.start+previous.list.childElementCount;
     const list=reuse ? previous.list : document.createElement("ol");
     if (reuse) {
@@ -68,9 +70,10 @@ export function updateLog(log, nav, previous, steps, describe, w, move) {
     for (let i=start+list.childElementCount;i<end;i++) {
         const info=describe(steps[i]);
         rows+='<li data-number="'+String(i+1).padStart(2,"0")+'"><div class="recorded-step-title"><strong>'+
-            h(info.title)+'</strong>'+(info.detail?'<small>'+h(info.detail)+'</small>':"")+'</div></li>';
+            h(info.title)+'</strong>'+(info.detail?'<small>'+h(info.detail)+'</small>':"")+'</div>'+stepBadge(steps[i],w)+'</li>';
     }
     if (rows) list.insertAdjacentHTML("beforeend",rows);
+    list.captures=steps.slice(start,end).map(step=>step.capture);
     if (log.firstElementChild!==list) log.replaceChildren(list);
     log.dataset.total=String(total);
     log.dataset.latest=String(end===total);

@@ -67,6 +67,14 @@ function verdict(run,rows,w) {
     const passedGoals = goals.filter(goal=>goal.status==="passed").length;
     const remaining = steps.filter(group=>group.status==="not_run" && group.number>blockingGroup?.number).length;
     const issues = [run.error,entry.failureMessage,blocked?.errorCode].filter(Boolean);
+    if (entry.resumeFrom) {
+        const {step} = entry.resumeFrom;
+        const done = !blocked && ["passed","completed"].includes(entry.status);
+        return {kind:w("Partial run","部分执行"),headline:w(`Continued from step ${step}`,`从第 ${step} 步续跑`),
+            detail:done ? w("Remaining steps completed","剩余步骤已完成") : localizedState(entry.status,w),
+            note:w("Earlier steps were skipped. This result covers only the remaining steps.","已跳过此前步骤，本次结果仅覆盖剩余步骤。"),
+            tone:done ? "neutral" : stateTone(entry.status)};
+    }
     if (scope==="target") {
         const didPass = ["passed","completed"].includes(target?.status) && !target.isBlocking && target.assertionStatus!=="failed";
         const verified = ["verified","applied"].includes(repair?.stage) || entry.repairApplied;

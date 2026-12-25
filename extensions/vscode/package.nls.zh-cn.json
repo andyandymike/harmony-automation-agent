@@ -1,4 +1,5 @@
 {
+  "config.recordingSnapshots": "仅在草稿内存中暂存未定位点击的近期预览图，供录后检查。画面可能含有隐私信息，录制敏感页面前可关闭。",
   "command.selectProjectRuntime": "选择项目运行时",
   "command.detectEnvironment": "自动检测并配置环境",
   "command.aiChat": "在外部 AI 聊天中继续",

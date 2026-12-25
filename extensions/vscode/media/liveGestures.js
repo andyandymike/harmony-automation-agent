@@ -51,7 +51,7 @@ function wheelPinch(frame, anchor, dy) {
     return { kind: "pinch", fingers: [-1, 1].map(side => ({ x: x + side * from, y, toX: x + side * to, toY: y })) };
 }
 
-export function installLiveGestures(canvas, { canTouch, point, getFrame, send, singleTap = () => false }) {
+export function installLiveGestures(canvas, { canTouch, point, getFrame, send, singleTap = () => false, onPress, onRelease }) {
     const presses = new Map();
     let pending;
     let multiTouch = false;
@@ -67,7 +67,7 @@ export function installLiveGestures(canvas, { canTouch, point, getFrame, send, s
 
     function flush() {
         const action = clearPending();
-        if (action?.input) return send(action.input, action.anchor);
+        if (action?.input) return send(action.input, action.anchor, action.imageId);
     }
 
     function defer(action, milliseconds) {
@@ -75,10 +75,10 @@ export function installLiveGestures(canvas, { canTouch, point, getFrame, send, s
         pending = { ...action, timer: setTimeout(flush, milliseconds) };
     }
 
-    async function dispatch(input, firstTap) {
+    async function dispatch(input, firstTap, imageId) {
         const current = generation;
-        if (firstTap && !(await send(firstTap.input))) return;
-        if (input && current === generation) await send(input);
+        if (firstTap && !(await send(firstTap.input, undefined, firstTap.imageId))) return;
+        if (input && current === generation) await send(input, undefined, imageId);
     }
 
     canvas.addEventListener("pointerdown", event => {
@@ -86,11 +86,13 @@ export function installLiveGestures(canvas, { canTouch, point, getFrame, send, s
         if (presses.size && event.pointerType !== "touch") return;
         const at = point(event);
         if (!at) return;
+        onPress?.(at);
         if (pending && pending.type !== "tap") {
             flush();
             return;
         }
-        const press = { from: at, current: at, view: viewPoint(event), lastView: viewPoint(event), at: event.timeStamp };
+        const press = { from: at, current: at, view: viewPoint(event), lastView: viewPoint(event), at: event.timeStamp,
+            imageId:getFrame()?.imageId };
         if (!presses.size) press.firstTap = clearPending();
         presses.set(event.pointerId, press);
         if (presses.size > 1) {
@@ -121,6 +123,7 @@ export function installLiveGestures(canvas, { canTouch, point, getFrame, send, s
         if (!press) return;
         update(press, event);
         presses.delete(event.pointerId);
+        if (!presses.size) onRelease?.();
         if (multiTouch) {
             if (pair && presses.size === 1) {
                 const [a, b] = pair;
@@ -138,25 +141,26 @@ export function installLiveGestures(canvas, { canTouch, point, getFrame, send, s
         const input = pointerAction(press, press.current, event);
         if (input?.kind === "click") {
             if (singleTap()) {
-                void send(input);
+                void send(input,undefined,press.imageId);
                 return;
             }
             const prior = press.firstTap;
             if (prior && press.at - prior.at <= doubleTapMs &&
                 distance(press.view, prior.view) <= doubleTapDistance) {
-                void send({ ...prior.input, kind: "doubleClick" });
+                void send({ ...prior.input, kind: "doubleClick" },undefined,prior.imageId);
             } else if (prior) {
-                void dispatch(input, prior);
+                void dispatch(input, prior, press.imageId);
             } else {
-                defer({ type: "tap", input, at: event.timeStamp, view: press.view }, doubleTapMs);
+                defer({ type: "tap", input, at: event.timeStamp, view: press.view, imageId:press.imageId }, doubleTapMs);
             }
         } else {
-            void dispatch(input, press.firstTap);
+            void dispatch(input, press.firstTap, press.imageId);
         }
     });
 
     function cancelPointer(event) {
         if (!presses.delete(event.pointerId)) return;
+        if (!presses.size) onRelease?.();
         pair = undefined;
         if (!presses.size) multiTouch = false;
     }
@@ -185,6 +189,7 @@ export function installLiveGestures(canvas, { canTouch, point, getFrame, send, s
     return {
         flush,
         cancel() {
+            if (presses.size) onRelease?.();
             generation++;
             clearPending();
             presses.clear();

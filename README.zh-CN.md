@@ -6,7 +6,7 @@
 
 项目提供 Python CLI、[VS Code 工作台](extensions/vscode/README.zh-CN.md)、可移植的 Agent Skill 和本地 stdio MCP 适配器，共用基于 Python 标准库的执行核心。工作台支持真机预览、流程录制与回放，以及逐步调试。
 
-**VS Code 工作台 `0.20.42` 是开发预览版。** VSIX 已包含 Harmony Agent 运行时，在受信任的工作区打开工作台即可自动检测本机工具。混合坐标手势与控件步骤需要运行时 `0.1.0a11` 或更新版本。详见[工作台指南](extensions/vscode/README.zh-CN.md)、[兼容性](docs/compatibility.md)和[运行时更新记录](CHANGELOG.md)。项目默认文档语言为英文。
+**VS Code 工作台 `0.20.45` 是开发预览版。** VSIX 已包含 Harmony Agent 运行时，在受信任的工作区打开工作台即可自动检测本机工具。混合坐标手势与控件步骤需要运行时 `0.1.0a11` 或更新版本。详见[工作台指南](extensions/vscode/README.zh-CN.md)、[兼容性](docs/compatibility.md)和[运行时更新记录](CHANGELOG.md)。项目默认文档语言为英文。
 
 跟着 [VS Code 图文指南](docs/guide/Harmony-Agent-zh-CN.html)录制用例、回放并排查失败原因。在 GitHub 文件页点击 **Download raw file**，用浏览器打开保存的 HTML，即可离线阅读。指南按 8 个主题收录了 20 段 GIF 演示和 25 张截图。点开步骤旁的演示，可以暂停或逐步查看操作。
 

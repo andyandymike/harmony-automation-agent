@@ -2,7 +2,7 @@
   "name": "harmony-agent-workbench",
   "displayName": "Harmony Agent",
   "description": "%extension.description%",
-  "version": "0.20.42",
+  "version": "0.20.45",
   "publisher": "harmony-automation-agent",
   "license": "MIT",
   "repository": {
@@ -89,6 +89,12 @@
           "default": "",
           "scope": "machine",
           "description": "%config.hdcPath%"
+        },
+        "harmonyAgent.recordingSnapshots": {
+          "type": "boolean",
+          "default": true,
+          "scope": "machine",
+          "description": "%config.recordingSnapshots%"
         },
         "harmonyAgent.mcpPythonPath": {
           "type": "string",
