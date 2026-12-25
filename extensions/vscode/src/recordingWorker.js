@@ -53,8 +53,17 @@ class RecordingWorker {
             try { selection = job.choose(event.observation); }
             catch (error) { job.error = error; }
             job.choose = undefined;
+            if (!selection) job.onAcknowledged = undefined;
             // A null choice releases the locks before showing a coordinate prompt.
             this.write({type:"choice",id:job.id,selection});
+            return;
+        }
+        if (event.type==="pressAck" && !job.choose && job.onAcknowledged) {
+            const notify = job.onAcknowledged;
+            job.onAcknowledged = undefined;
+            // Screenshot prefetch is optional. Keep the job, its timeout and
+            // the final readback independent of any preview failure.
+            try { Promise.resolve(notify()).catch(()=>{}); } catch {}
             return;
         }
         if (!["result","error"].includes(event.type)) return this.close();
@@ -72,14 +81,15 @@ class RecordingWorker {
         else job.resolve(event.result);
     }
 
-    request(command, fields={}, choose) {
+    request(command, fields={}, choose, onAcknowledged) {
         const run = async()=>{
             if (!await this.ready || this.closed) throw interrupted();
             return new Promise((resolve,reject)=>{
                 const id = ++this.sequence;
-                this.pending = {id,command,resolve,reject,choose};
+                const notifyPress = (command==="press" || command==="preparePress") && typeof onAcknowledged==="function";
+                this.pending = {id,command,resolve,reject,choose,onAcknowledged:notifyPress ? onAcknowledged : undefined};
                 this.timer = setTimeout(()=>this.close(),60000);
-                try { this.write({type:"request",id,command,...fields}); }
+                try { this.write({type:"request",id,command,...fields,...(notifyPress && {notifyPress})}); }
                 catch { this.close(); }
             });
         };

@@ -2075,6 +2075,7 @@ async function previewRecorder(t,...answers) {
         if (command === "devices") return {devices:[{id:"phone"}]};
         if (command === "start") {
             if (screen.readError) throw screen.readError;
+            await screen.onRead?.();
             return {observation:view};
         }
         if (command === "press") {
@@ -2166,6 +2167,271 @@ test("a changed preview rejects a stale inline choice and closing the panel canc
     bench.close();
     await second.result;
     assert.deepEqual(actions,[]);
+});
+
+test("a changing JPEG during lookup permits only the same paired, independently resolved element",async t=>{
+    const {bench,tap,screen,view,frame,actions,prompts}=await previewRecorder(t);
+    Object.assign(view.nodes[0],{bundleName:"fixture.app",hostWindowId:3,text:"Choose",checked:false});
+    await bench.live.send({type:"ready",recordingReview:1});
+    await bench.send("startRecord");
+    screen.onRead=async()=>{
+        screen.pixel++;
+        await frame();
+        view.nodes[0].ref="@fresh";
+        view.frameId="fresh";
+    };
+    const result=await tap();
+    assert.ok(result.waitForImage);
+    assert.equal(result.error,undefined);
+    assert.equal(screen.lastTarget.ref,"@fresh");
+    assert.equal(bench.state.draft.steps.length,1);
+    await frame();
+    const old=screen.onRead;
+    screen.onRead=async()=>{await old();view.nodes[0].checked=true;};
+    assert.match((await tap()).error,/preview changed/);
+    assert.equal(bench.state.draft.steps.length,1);
+    assert.equal(bench.state.draft.uncertain,undefined);
+    assert.deepEqual(actions,[["press","open"]]);
+    assert.deepEqual(prompts,[]);
+});
+
+test("a frame arriving during double-tap detection must prove the same target before dispatch",async t=>{
+    const {bench,screen,view,frame,actions,prompts}=await previewRecorder(t);
+    Object.assign(view.nodes[0],{bundleName:"fixture.app",hostWindowId:3,text:"Choose"});
+    await bench.send("startRecord",{location:"preview"});
+    const tapAcrossFrame=async()=>{
+        const {epoch,geometry,imageId}=bench.live.messages.findLast(m=>m.type==="frame");
+        screen.pixel++;
+        await frame();
+        await bench.live.send({type:"gesture",epoch,geometry,imageId,input:{kind:"click",x:15,y:15}});
+        return bench.live.messages.at(-1);
+    };
+    assert.equal((await tapAcrossFrame()).error,undefined);
+    await frame();
+    view.nodes[0].text="Different action";
+    const stale=await tapAcrossFrame();
+    assert.match(stale.error,/preview changed/);
+    assert.ok(stale.waitForImage);
+    assert.equal(bench.state.error,"");
+    assert.deepEqual(actions,[["press","open"]]);
+    assert.equal(prompts.length,0);
+    assert.equal(bench.state.draft.steps.length,1);
+
+    // The rejected click was not sent. Its fresh inspector read becomes
+    // the baseline for a separate gesture, even across another clock tick.
+    await frame();
+    assert.equal(bench.state.page.nodes[0].text,"Different action");
+    assert.deepEqual(actions,[["press","open"]]);
+    assert.equal((await tapAcrossFrame()).error,undefined);
+    assert.deepEqual(actions,[["press","open"],["press","open"]]);
+    assert.equal(bench.state.draft.steps.length,2);
+});
+
+for (const scenario of ["same target","different target","missing proof","wrong proof","wrong drawn image"]) {
+    test("a status bar update followed by a frame during tap detection: "+scenario,async t=>{
+        const {bench,screen,view,actions,prompts}=await previewRecorder(t);
+        Object.assign(view.nodes[0],{bundleName:"fixture.app",hostWindowId:3,text:"Choose"});
+        view.nodes[0].bounds.top=10;
+        view.nodes.push({ref:"@bar",visible:true,bundleName:"com.ohos.sceneboard",type:"WindowScene",
+            bounds:{left:0,right:100,top:0,bottom:10}});
+        await bench.send("startRecord",{location:"preview"});
+        const live=bench.live;
+        const {epoch,imageId:paired}=live.messages.findLast(m=>m.type==="frame");
+        screen.pixel++;
+        await live.send({type:"nextFrame",epoch,drawnImage:paired});
+        const {geometry,imageId,compareBody}=live.messages.at(-1);
+        assert.deepEqual(compareBody,{imageId:paired,top:10});
+
+        // The user taps this image. A further frame arrives before the click is sent.
+        screen.pixel++;
+        await live.send({type:"nextFrame",epoch,drawnImage:scenario==="wrong drawn image" ? paired : imageId,
+            ...(scenario!=="missing proof" && {sameBodyAs:scenario==="wrong proof" ? imageId : paired})});
+        assert.ok(live.messages.at(-1).imageId>imageId);
+        view.nodes[0].ref="@fresh";
+        if (scenario==="different target") view.nodes[0].text="Different action";
+        await live.send({type:"gesture",epoch,geometry,imageId,input:{kind:"click",x:15,y:15}});
+        const result=live.messages.at(-1);
+        assert.ok(result.waitForImage);
+        if (scenario==="same target") {
+            assert.equal(result.error,undefined);
+            assert.equal(screen.lastTarget.ref,"@fresh");
+            assert.deepEqual(actions,[["press","open"]]);
+        } else {
+            assert.match(result.error,/preview changed/);
+            assert.deepEqual(actions,[]);
+        }
+        assert.equal(bench.state.draft.steps.length,actions.length);
+        assert.deepEqual(prompts,[]);
+    });
+}
+
+for (const scenario of ["small animation","label","owner overlap","target overlap","touching edge",
+    "changed state","missing window","oversized","invalid bounds","separate patches","missing next proof",
+    "wrong image","overlap during lookup","continuous changes"]) {
+    test("local pixel evidence while recording: "+scenario,async t=>{
+        const {bench,screen,view,actions,prompts}=await previewRecorder(t);
+        const target=view.nodes[0], live=bench.live;
+        Object.assign(target,{bundleName:"fixture.app",hostWindowId:3,checked:false});
+        target.bounds.top=10;
+        if (scenario==="missing window") delete target.hostWindowId;
+        if (scenario==="label" || scenario==="owner overlap") {
+            delete target.id;
+            view.nodes.push({ref:"@label",parent:target.ref,type:"Text",text:"Select",visible:true,
+                bundleName:"fixture.app",hostWindowId:3,bounds:{left:10,top:12,right:25,bottom:26}});
+        }
+        view.nodes.push({ref:"@bar",visible:true,bundleName:"com.ohos.sceneboard",type:"WindowScene",
+            bounds:{left:0,right:100,top:0,bottom:10}});
+        await bench.send("startRecord",{location:"preview"});
+        const {epoch,geometry,imageId:paired}=live.messages.findLast(m=>m.type==="frame");
+        const next=async(drawnImage,proof={})=>{
+            await live.send({type:"nextFrame",epoch,drawnImage,...proof});
+            return live.messages.at(-1);
+        };
+        const change=(imageId,left=70,top=90,width=2)=>({bodyChange:{imageId,
+            bounds:{left,top,right:left+width,bottom:top+4}}});
+        const tap=imageId=>live.send({type:"gesture",epoch,geometry,imageId,input:{kind:"click",x:15,y:15}});
+        if (scenario==="overlap during lookup") {
+            screen.onRead=async()=>{
+                screen.onRead=undefined;
+                screen.pixel++;
+                const image=await next(paired);
+                await next(image.imageId,change(paired,14,14));
+            };
+            await tap(paired);
+        } else {
+            screen.pixel++;
+            const {imageId}=await next(paired);
+            const proof={
+                "owner overlap":change(paired,35,30),"target overlap":change(paired,14,14),
+                "touching edge":change(paired,40,20),oversized:change(paired,60,90,16),
+                "invalid bounds":change(paired,-1,90),"wrong image":change(imageId),
+            }[scenario] ?? change(paired);
+            // The first comparison extends the candidate. A second image
+            // arrives while the click is pending and also needs evidence.
+            screen.pixel++;
+            let current=await next(imageId,proof);
+            if (scenario==="continuous changes") {
+                for (let i=1;i<8;i++) {
+                    assert.ok(current.compareBody);
+                    screen.pixel++;
+                    current=await next(current.imageId,change(current.imageId-1));
+                }
+                assert.equal(current.compareBody,undefined);
+                await tap(current.imageId-1);
+            } else {
+                if (scenario!=="missing next proof")
+                    await next(current.imageId,change(imageId,scenario==="separate patches" ? 90 : 71));
+                if (scenario==="changed state") target.checked=true;
+                if (scenario==="small animation") target.ref="@fresh";
+                await tap(imageId);
+            }
+        }
+        const result=live.messages.at(-1);
+        assert.ok(result.waitForImage);
+        if (scenario==="small animation" || scenario==="label") {
+            assert.equal(result.error,undefined);
+            assert.equal(screen.lastTarget.ref,scenario==="label" ? "@label" : "@fresh");
+            assert.equal(actions.length,1);
+        } else {
+            assert.match(result.error,/preview changed/);
+            assert.deepEqual(actions,[]);
+        }
+        assert.equal(bench.state.draft.steps.length,actions.length);
+        assert.deepEqual(prompts,[]);
+    });
+}
+
+for (const scenario of ["status bar","small animation","missing proof","wrong proof","changed image",
+    "unverified later frame","missing bar","changed target","missing target","target overlap"]) {
+    test("early tap during independent lookup: "+scenario,async t=>{
+        const {bench,screen,view,actions,prompts,tap,frame}=await previewRecorder(t,"remember");
+        const target=view.nodes[0],live=bench.live;
+        Object.assign(target,{bundleName:"fixture.app",hostWindowId:3,text:"Choose",checked:false});
+        target.bounds.top=10;
+        if (scenario!=="missing bar") view.nodes.push({ref:"@bar",visible:true,bundleName:"com.ohos.sceneboard",
+            type:"WindowScene",bounds:{left:0,right:100,top:0,bottom:10}});
+        await bench.send("startRecord",{location:"preview"});
+        await tap(80);
+        await frame();
+        assert.equal(bench.state.draft.autoCoordinates,true);
+        assert.equal(actions.length,1);
+        actions.length=prompts.length=0;
+
+        // Isolate the lookup after a queued tap has passed the prior gesture's
+        // admission checks. Remembered consent must never replay a stale tap.
+        const {LiveDevicePanel}=require("../src/liveDevicePanel");
+        const allow=t.mock.method(LiveDevicePanel.prototype,"acceptsNextTap",()=>true);
+        const {epoch,geometry,imageId}=live.messages.findLast(m=>m.type==="frame");
+        let compared;
+        screen.onRead=async()=>{
+            screen.onRead=undefined;
+            screen.pixel++;
+            await live.send({type:"nextFrame",epoch,drawnImage:imageId});
+            const image=live.messages.at(-1);
+            compared=image.compareBody;
+            const change=bounds=>({bodyChange:{imageId,bounds}});
+            const proof={
+                "missing proof":{},
+                "wrong proof":{sameBodyAs:image.imageId},
+                "small animation":change({left:70,top:90,right:72,bottom:94}),
+                "changed image":change({left:60,top:90,right:80,bottom:110}),
+                "target overlap":change({left:14,top:14,right:16,bottom:16}),
+            }[scenario] ?? {sameBodyAs:imageId};
+            if (scenario==="unverified later frame") screen.pixel++;
+            await live.send({type:"nextFrame",epoch,drawnImage:image.imageId,...proof});
+            view.frameId="fresh";
+            target.ref="@fresh";
+            if (scenario==="changed target") target.checked=true;
+            if (scenario==="missing target") view.nodes.shift();
+        };
+        await live.send({type:"gesture",epoch,geometry,imageId,afterGesture:1,gestureId:2,input:{kind:"click",x:15,y:15}});
+        const result=live.messages.at(-1);
+        assert.equal(allow.mock.callCount(),1);
+        assert.deepEqual(compared,scenario==="missing bar" ? undefined : {imageId,top:10});
+        assert.ok(result.waitForImage);
+        if (scenario==="status bar" || scenario==="small animation") {
+            assert.equal(result.error,undefined);
+            assert.equal(screen.lastTarget.ref,"@fresh");
+            assert.deepEqual(actions,[["press","open"]]);
+        } else {
+            assert.match(result.error,/preview changed/);
+            assert.deepEqual(actions,[]);
+        }
+        assert.equal(bench.state.draft.steps.length,1+actions.length);
+        assert.equal(bench.state.draft.uncertain,undefined);
+        assert.deepEqual(prompts,[]);
+    });
+}
+
+test("recording from the controls list also invalidates the previously drawn phone image",async t=>{
+    const {bench,view,frame,actions}=await previewRecorder(t);
+    await bench.send("startRecord",{location:"preview"});
+    const before=bench.live.messages.findLast(m=>m.type==="frame");
+    await bench.send("action",{command:"press",ref:"@open",frameId:view.frameId});
+    const status=bench.live.messages.findLast(m=>m.type==="state");
+    assert.equal(status.controlImage,before.imageId+1);
+    await frame();
+    assert.equal(bench.live.messages.at(-1).imageId,status.controlImage);
+    await bench.live.send({type:"gesture",epoch:before.epoch,geometry:before.geometry,imageId:before.imageId,
+        input:{kind:"click",x:15,y:15}});
+    assert.match(bench.live.messages.at(-1).error,/preview changed/);
+    assert.deepEqual(actions,[["press","open"]]);
+});
+
+test("a pixel change cannot promote an incomplete, moved, ambiguous or unrelated control",()=>{
+    const {sameRecordedTarget}=require("../src/controlRecording");
+    const n={id:"item",type:"Button",text:"Choose",visible:true,clickable:true,ref:"@one",hostWindowId:2,
+        bundleName:"fixture.app",bounds:{left:0,top:0,right:50,bottom:40}};
+    const page=(nodes,truncated=false)=>pageView({quality:{complete:true,truncated},nodes},{elements:true});
+    const point={x:5,y:5},origin=page([n]);
+    const allowed=(p,prev=origin)=>sameRecordedTarget(prev,p,point,controlTarget(p,"press",point));
+    assert.equal(allowed(page([{...n,ref:"@two"}])),true);
+    for (const edit of [{text:"Pay"},{type:"Row"},{hostWindowId:3},{bounds:{...n.bounds,bottom:31}},
+        {enabled:false},{bundleName:"other"},{id:"next"},{checked:true}])
+        assert.equal(allowed(page([{...n,...edit}])),false);
+    assert.equal(allowed(page([n,{...n,ref:"@second"}])),false);
+    assert.equal(allowed(page([n],true)),false);
+    assert.equal(allowed(page([n]),null),false);
 });
 
 test("a delayed click from another image or a late frame during claim cannot activate a new screen",async t=>{
@@ -2424,6 +2690,70 @@ test("a competing modal, duplicate option, interactive mask or foreign window st
         assert.ok(controlTarget(page,"press",{x:65,y:95}).issue);
     }
 });
+
+for (const scenario of ["matched","new target","layout missing"]) {
+    test("claimed hover cannot silently use coordinates with remembered consent: "+scenario,async t=>{
+        const {ProjectRuntime}=require("../src/projectRuntime");
+        const runtime={src:path.resolve(__dirname,"../dist/runtime"),python:"fake"};
+        t.mock.getter(ProjectRuntime.prototype,"portable",()=>runtime);
+        const calls=[],selected=[],release=latch();
+        let view;
+        class Worker {
+            constructor({device,session}) { Object.assign(this,{device,session,ready:Promise.resolve(true)}); }
+            close() {}
+            async request(command,fields,choose,notify) {
+                calls.push(command);
+                if (command==="start") return {observation:structuredClone(view)};
+                if (command==="press" && !choose(structuredClone(view))) return {skipped:true};
+                if (command!=="preparePress") throw new Error("Unexpected second request");
+                this.pending=true;
+                await release.promise;
+                this.pending=false;
+                if (scenario==="layout missing") return {skipped:true};
+                const observation=structuredClone(view);
+                observation.frameId="fresh";
+                if (scenario==="new target") observation.nodes[0].text="Changed";
+                const selection=choose(observation);
+                if (!selection) return {skipped:true};
+                selected.push(selection);
+                notify();
+                return {observation,action:{dispatched:"acknowledged"}};
+            }
+        }
+        t.mock.method(require("../src/recordingWorker"),"RecordingWorker",function(options){return new Worker(options);});
+        const preview=await previewRecorder(t,"remember");
+        view=preview.view;
+        Object.assign(view.nodes[0],{bundleName:"fixture.app",hostWindowId:3,text:"Open"});
+        const {bench,prompts,actions}=preview;
+        await bench.send("startRecord",{location:"preview"});
+        await preview.tap(80);
+        await preview.frame();
+        assert.equal(bench.state.draft.autoCoordinates,true);
+        assert.equal(actions.length,1);
+        calls.length=actions.length=prompts.length=0;
+        const live=bench.live;
+        const {epoch,geometry,imageId}=live.messages.findLast(m=>m.type==="frame");
+        const frame={epoch,geometry,imageId};
+        const point={x:15,y:15};
+        await live.send({type:"hoverTarget",...frame,point,userMove:true,hoverId:1});
+        assert.equal(live.messages.at(-1).status,"element");
+        const tap={...frame,gestureId:1,input:{kind:"click",...point}};
+        await live.send({type:"prepareTap",...tap});
+        const pending=live.send({type:"gesture",...tap});
+        await new Promise(setImmediate);
+        release.resolve();
+        await pending;
+        const ok=scenario==="matched";
+        assert.equal(selected.length,ok?1:0);
+        assert.equal(bench.state.draft.steps.length,ok?2:1);
+        assert.equal(calls.filter(x=>x==="preparePress").length,1);
+        assert.ok(!calls.includes("press"));
+        assert.deepEqual(actions,[]);
+        assert.deepEqual(prompts,[]);
+        assert.equal(bench.state.draft.uncertain,undefined);
+        if (!ok) assert.match(live.messages.at(-1).error,/preview changed/);
+    });
+}
 
 test("bundled preview refreshes provisional refs on cancel and never replays an uncertain press",async t=>{
     const {ProjectRuntime}=require("../src/projectRuntime");

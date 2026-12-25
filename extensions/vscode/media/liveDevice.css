@@ -127,11 +127,30 @@ body.vscode-light #live-device {
 #live-device #status::before { content: ""; width: 6px; height: 6px; border: 1px solid currentColor; border-radius: 50%; }
 #live-device #status[data-live="true"]::before { background: var(--monitor-lamp,#afe3b7); border-color: var(--monitor-lamp,#afe3b7); }
 #live-device #status[data-loading="true"]::before {
-    width: 8px; height: 8px; flex: none; border: 2px solid var(--monitor-line); border-top-color: var(--monitor-ink);
+    width: 8px; height: 8px; flex: none; background: transparent; border: 2px solid var(--monitor-line); border-top-color: currentColor;
+}
+#live-device #live-preview[data-record-state="ready"] #status { color: var(--monitor-lamp,#afe3b7); }
+#live-device #live-preview:is([data-record-state="processing"],[data-record-state="syncing"]) {
+    --record-progress: #ffd89c;
+}
+#live-device #live-preview[data-record-state="syncing"] { --record-progress: #9ddcef; }
+#live-device #live-preview[data-next-tap="true"] { --record-progress: var(--monitor-lamp,#afe3b7); }
+#live-device #live-preview:is([data-record-state="processing"],[data-record-state="syncing"]) #status {
+    color: var(--record-progress); font-weight: 600;
+}
+#live-device #screen[aria-busy="true"] { cursor: progress; }
+#live-device #tap-feedback:not([hidden]) { filter: drop-shadow(0 1px 2px #522b0080); }
+#live-device #stage:has(#screen[aria-busy="true"])::after {
+    content: ""; position: absolute; inset: 0 0 auto; height: 2px;
+    background: var(--record-progress); pointer-events: none;
 }
 @media (prefers-reduced-motion: no-preference) {
     #live-device #status[data-loading="true"]::before { animation: phone-loading .9s linear infinite; }
     @keyframes phone-loading { to { transform: rotate(1turn); } }
+    #live-device #stage:has(#screen[aria-busy="true"])::after {
+        width: 40%; animation: recording-progress 1.35s ease-in-out infinite alternate;
+    }
+    @keyframes recording-progress { to { transform: translateX(150%); } }
 }
 #live-device #stage {
     position: relative; display: grid; place-items: center; min-width: 0; padding: var(--preview-inset);
@@ -149,6 +168,27 @@ body.vscode-light #live-device {
 }
 #live-device #screen { display: block; width: 100%; height: 100%; min-height: 0; min-width: 0; object-fit: contain; touch-action: none; user-select: none; }
 #live-device #screen[data-touch="true"] { cursor: pointer; }
+#live-device #record-hover {
+    --target-color:#b7c3ca; --target-icon:"?";
+    position:absolute; inset:var(--preview-inset); pointer-events:none; user-select:none;
+}
+#live-device #record-hover[data-status="element"] { --target-color:#4ce1a1; --target-icon:"✓"; }
+#live-device #record-hover[data-status="ambiguous"] { --target-color:#ffbf4c; --target-icon:"!"; }
+#live-device #record-hover[data-status="preparing"] { --target-icon:"…"; }
+#live-device #record-hover-box {
+    position:absolute; box-sizing:border-box; border:2px solid var(--target-color); border-radius:3px;
+    box-shadow:0 0 0 1px #131d21a1; background:color-mix(in srgb,var(--target-color) 12%,transparent);
+}
+#live-device #record-hover[data-status="ambiguous"] #record-hover-box { border-style:dashed; }
+#live-device #record-hover-label {
+    position:absolute; max-width:100%; box-sizing:border-box; padding:3px 7px;
+    border:1px solid var(--target-color); border-radius:5px; box-shadow:0 1px 4px #0004;
+    background:#142123; color:#f4f8f7; font-size:12px; line-height:1.35; font-weight:550;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+}
+#live-device #record-hover-label::before {
+    content:var(--target-icon); margin-inline-end:5px; color:var(--target-color); font-weight:750;
+}
 #live-device #tap-feedback {
     position:absolute; pointer-events:none; top:var(--preview-inset); left:var(--preview-inset);
     width:calc(100% - 2 * var(--preview-inset)); height:calc(100% - 2 * var(--preview-inset)); object-fit:contain;
@@ -240,4 +280,7 @@ body.vscode-high-contrast #live-device, body.vscode-high-contrast-light #live-de
     --monitor-bg: var(--vscode-editor-background); --monitor-rail: var(--vscode-editor-background);
     --monitor-line: var(--vscode-contrastBorder); --live-stroke: var(--vscode-contrastBorder);
     --monitor-dot: transparent; --monitor-lamp: var(--vscode-foreground);
+}
+body:is(.vscode-high-contrast,.vscode-high-contrast-light) #live-device #live-preview[data-record-state] {
+    --record-progress: var(--vscode-foreground);
 }

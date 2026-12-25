@@ -45,19 +45,21 @@ function frameReader(capture, prefetch) {
     let latest = 0;
     let previous;
     let lastStart = 0;
+    let deliveredStart;
 
     function cancelTimer() {
         clearTimeout(timer);
         timer = undefined;
     }
 
-    function complete(frame, error) {
+    function complete(frame, error, started) {
         if (!waiting) {
-            if (!closed && frame) ready = frame;
+            if (!closed && frame) ready = {frame,started};
             return;
         }
         const consumer = waiting;
         waiting = undefined;
+        deliveredStart=started;
         cancelTimer();
         if (error) consumer.reject(error);
         else consumer.resolve(frame);
@@ -70,7 +72,7 @@ function frameReader(capture, prefetch) {
             if (frame) {
                 latest = job.sequence;
                 if (!closed) previous = frame;
-                complete(frame);
+                complete(frame,undefined,job.started);
             } else if (!jobs.size) {
                 complete(undefined, error);
             }
@@ -93,10 +95,10 @@ function frameReader(capture, prefetch) {
             return;
         }
         // Start at most one frame ahead of the consumer.
-        const job = { sequence: ++sequence, overlapped: Boolean(jobs.size) };
+        const job = { sequence: ++sequence, overlapped: Boolean(jobs.size), started:performance.now() };
         for (const current of jobs) current.overlapped = true;
         jobs.add(job);
-        lastStart = performance.now();
+        lastStart = job.started;
         // Each overlapping read must retain the exact JPEG it compared against,
         // even if another capture completes while its shell is still running.
         job.done = capture(previous).then(frame => finished(job, frame), error => finished(job, undefined, error));
@@ -108,12 +110,16 @@ function frameReader(capture, prefetch) {
     }
 
     return {
+        // Identical captures can share the same JPEG object. Timing belongs
+        // to the individual delivery, never to that shared buffer.
+        get deliveredStart() { return deliveredStart; },
         nextFrame({ discardBuffered = false, single = false } = {}) {
             if (closed) return Promise.reject(captureError());
             if (waiting) return waiting.promise;
             if (discardBuffered) ready = previous = undefined;
             if (ready) {
-                const frame = ready;
+                const {frame,started} = ready;
+                deliveredStart=started;
                 ready = undefined;
                 return Promise.resolve(frame);
             }

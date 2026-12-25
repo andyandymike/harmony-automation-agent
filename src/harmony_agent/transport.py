@@ -91,11 +91,22 @@ def _coordinate(value):
     return str(round(value))
 
 
-def _layout_script(remote, marker):
+def _boot_value(value):
+    value = value.strip()
+    return value if re.fullmatch(r"[0-9a-fA-F-]{36}", value) else None
+
+
+def _layout_script(remote, marker, boot_marker=None):
     # Run in the device shell, never the host shell. A fresh path prevents a
     # failed dump from returning an earlier frame. EXIT preserves the dump/cat
     # status even when cleanup fails; signal traps also run that cleanup.
-    return (f"__ha_layout={shlex.quote(remote)}; "
+    identity = ""
+    if boot_marker:
+        # Some devices restrict boot_id. An explicit empty field represents
+        # that case; a missing receipt must never count as an empty field.
+        identity = ('__ha_boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null) || __ha_boot=; '
+                    f"printf '\\n%s%s\\n' {shlex.quote(boot_marker)} \"$__ha_boot\" || exit 1; ")
+    return (f"{identity}__ha_layout={shlex.quote(remote)}; "
             "trap 'rm -f -- \"$__ha_layout\" >/dev/null 2>&1' 0; "
             "trap 'exit 1' 1 2 15; "
             'uitest dumpLayout -p "$__ha_layout" && '
@@ -240,7 +251,7 @@ class HdcTransport:
             # unique file is ever removed; the next command uses a new path.
             pass
 
-    def capture_layout(self, device, *, timeout_ms=None):
+    def capture_layout(self, device, *, timeout_ms=None, check_boot=None):
         budget = self.timeout_ms if timeout_ms is None else timeout_ms
         deadline = time.monotonic() + _timeout(budget)
 
@@ -253,11 +264,12 @@ class HdcTransport:
 
         remote = "/data/local/tmp/ha_" + uuid.uuid4().hex + ".json"
         marker = "__HARMONY_LAYOUT_" + uuid.uuid4().hex + "__"
+        boot_marker = "__HARMONY_BOOT_" + uuid.uuid4().hex + "__" if check_boot is not None else None
         try:
             # Export, return and remove the layout in one HDC round trip. The
             # ordinary shell receipt validates both export and transfer. No
             # fallback recapture: a failed read must remain a failed read.
-            output = self.shell(device, ["sh", "-c", _layout_script(remote, marker)], timeout_ms=remaining())
+            output = self.shell(device, ["sh", "-c", _layout_script(remote, marker, boot_marker)], timeout_ms=remaining())
         except BaseException as exc:
             # A receipt with a nonzero command status still ran the EXIT trap.
             # Without a receipt, remote termination/cleanup is uncertain. Bound
@@ -266,13 +278,24 @@ class HdcTransport:
                     "DEVICE_COMMAND_FAILED", "HDC_NOT_FOUND", "HDC_START_FAILED"}:
                 cleanup_ms = max(1, min(250, (deadline - time.monotonic()) * 1000))
                 self._cleanup(device, remote, timeout_ms=cleanup_ms)
-            if isinstance(exc, AgentError) and exc.code == "HDC_ENCODING_ERROR":
+            if check_boot is None and isinstance(exc, AgentError) and exc.code == "HDC_ENCODING_ERROR":
                 raise AgentError("LAYOUT_INVALID", "The device UI layout is not valid UTF-8 JSON.") from exc
             raise
         # Preserve exporter diagnostics for _run's zero-exit failure checks,
         # then separate them from the JSON with a per-capture random boundary.
         with self._capture_measure("layoutParseAndValidation"):
             boundary = re.search(r"\r?\n" + re.escape(marker) + r"\r?\n", output)
+            if check_boot is not None:
+                # Check identity *before* any bad-tree result could trigger
+                # coordinate fallback. Never accept a marker from UI content.
+                header = output[:boundary.start()] if boundary else output
+                receipts = re.findall(r"(?:^|\n)" + re.escape(boot_marker) + r"([^\r\n]*)(?=\r*\n|$)", header)
+                if len(receipts) != 1:
+                    raise AgentError("HDC_RESPONSE_INVALID", "Missing or duplicate device boot receipt.")
+                boot = _boot_value(receipts[0])
+                if receipts[0] and boot is None:
+                    raise AgentError("HDC_RESPONSE_INVALID", "Invalid device boot receipt.")
+                check_boot(boot)
             if boundary is None:
                 raise AgentError("LAYOUT_INVALID", "The UI capture did not return its layout boundary.")
             output = output[boundary.end():]
@@ -352,10 +375,10 @@ class HdcTransport:
 
     def boot_id(self, device):
         try:
-            value = self.shell(device, ["cat", "/proc/sys/kernel/random/boot_id"]).strip()
+            value = self.shell(device, ["cat", "/proc/sys/kernel/random/boot_id"])
         except AgentError:
             return None
-        return value if re.fullmatch(r"[0-9a-fA-F-]{36}", value) else None
+        return _boot_value(value)
 
     def capabilities(self, device):
         result = {"uitestVersion": None, "apiVersion": None, "help": "", "features": {}, "warnings": []}

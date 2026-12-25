@@ -84,6 +84,9 @@ function liveDeviceMarkup() {
             </form>
         </div>
         <div id="stage"><canvas id="screen" hidden></canvas>
+            <div id="record-hover" hidden aria-hidden="true">
+                <span id="record-hover-box"></span><span id="record-hover-label"></span>
+            </div>
             <canvas id="tap-feedback" aria-hidden="true" hidden></canvas>
             <canvas id="recorded-frame" hidden></canvas>
             <span id="recorded-empty" role="status" hidden></span>

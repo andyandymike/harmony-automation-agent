@@ -181,6 +181,78 @@ class TransportTests(unittest.TestCase):
         self.assertEqual(shell.call_count, 1)
         cleanup.assert_not_called()
 
+    def test_boot_read_and_full_layout_share_one_shell_with_an_explicit_optional_identity(self):
+        for boot in ("11111111-1111-1111-1111-111111111111", ""):
+            with self.subTest(readable=bool(boot)):
+                def response(argv, **kwargs):
+                    script = argv[-1]
+                    receipt = re.search(r"__HARMONY_EXIT_[a-f0-9]+__", script).group()
+                    identity = re.search(r"__HARMONY_BOOT_[a-f0-9]+__", script).group()
+                    boundary = re.search(r"__HARMONY_LAYOUT_[a-f0-9]+__", script).group()
+                    self.assertLess(script.index("/proc/sys/kernel/random/boot_id"), script.index("uitest dumpLayout"))
+                    self.assertIn("uitest dumpLayout -p", script)
+                    output = f"\r\r\n{identity}{boot}\r\r\nExporter ready\r\n{boundary}\r\n" + '{"children":[]}'
+                    return subprocess.CompletedProcess(argv, 0, (output + "\r\n" + receipt + "0\r\n").encode(), b"")
+
+                verified = []
+                with patch("harmony_agent.transport.subprocess.run", side_effect=response) as run:
+                    raw = self.transport.capture_layout("dev", timeout_ms=2000, check_boot=verified.append)
+                self.assertEqual(raw, {"children": []})
+                self.assertEqual(verified, [boot or None])
+                self.assertEqual(run.call_count, 1)
+                self.assertLessEqual(run.call_args.kwargs["timeout"], 2.0)
+
+    def test_boot_receipt_must_be_unique_valid_and_before_layout(self):
+        for mode in ("missing", "duplicate", "malformed", "in-layout"):
+            with self.subTest(mode=mode):
+                def response(device, args, **kwargs):
+                    identity = re.search(r"__HARMONY_BOOT_[a-f0-9]+__", args[-1]).group()
+                    boundary = re.search(r"__HARMONY_LAYOUT_[a-f0-9]+__", args[-1]).group()
+                    header = {"duplicate": identity + "\n" + identity, "malformed": identity + "broken"}.get(mode, "")
+                    payload = (identity + "\n" if mode == "in-layout" else "") + "{}"
+                    return f"{header}\n{boundary}\n{payload}"
+
+                with patch.object(self.transport, "shell", side_effect=response) as shell:
+                    with self.assertRaises(AgentError) as caught:
+                        self.transport.capture_layout("dev", check_boot=lambda _: self.fail("Untrusted receipt"))
+                self.assertEqual(caught.exception.code, "HDC_RESPONSE_INVALID")
+                self.assertEqual(caught.exception.dispatched, "no")
+                self.assertEqual(shell.call_count, 1)
+
+    def test_reboot_rejection_precedes_invalid_tree_and_does_not_repeat_capture(self):
+        boot = "11111111-1111-1111-1111-111111111111"
+
+        def reject(actual):
+            self.assertEqual(actual, boot)
+            raise AgentError("DEVICE_RESTARTED", "Device changed")
+
+        def stale(device, args, **kwargs):
+            identity = re.search(r"__HARMONY_BOOT_[a-f0-9]+__", args[-1]).group()
+            boundary = re.search(r"__HARMONY_LAYOUT_[a-f0-9]+__", args[-1]).group()
+            return f"{identity}{boot}\n{boundary}\nnot JSON"
+
+        with patch.object(self.transport, "shell", side_effect=stale) as shell:
+            with self.assertRaises(AgentError) as caught:
+                self.transport.capture_layout("dev", check_boot=reject)
+        self.assertEqual(caught.exception.code, "DEVICE_RESTARTED")
+        self.assertEqual(shell.call_count, 1)
+
+    @unittest.skipUnless(shutil.which("sh"), "Requires a POSIX shell")
+    def test_combined_script_survives_unavailable_boot_and_still_removes_dump(self):
+        target = Path(self.tmp.name) / "recording layout.json"
+        for value in ("", "11111111-1111-1111-1111-111111111111"):
+            with self.subTest(readable=bool(value)):
+                boot = "return 1" if not value else f"echo {value}"
+                script = ('cat() { if [ "$1" = /proc/sys/kernel/random/boot_id ]; then '
+                          + boot + '; else command cat "$@"; fi; }; '
+                          + 'uitest() { printf "{}" > "$3"; }; '
+                          + _layout_script(target.as_posix(), "frame", "boot"))
+                result = subprocess.run([shutil.which("sh"), "-c", script], capture_output=True, timeout=5)
+                self.assertEqual(result.returncode, 0)
+                self.assertEqual(result.stdout.decode(), f"\nboot{value}\n\nframe\n{{}}")
+                self.assertFalse(result.stderr)
+                self.assertFalse(target.exists())
+
     def test_capture_profile_retains_failure_timing_without_changing_calls(self):
         def response(argv, **kwargs):
             receipt = re.search(r"__HARMONY_EXIT_[a-f0-9]+__", argv[-1]).group()
@@ -260,16 +332,17 @@ class TransportTests(unittest.TestCase):
         cleanup.assert_not_called()
 
     def test_capture_timeout_cleanup_is_bounded_and_preserves_failure(self):
-        failure = AgentError("HDC_TIMEOUT", "Timed out.")
-        with patch.object(self.transport, "shell", side_effect=failure) as shell, \
-             patch.object(self.transport, "_cleanup") as cleanup, \
-             patch("harmony_agent.transport.time.monotonic", side_effect=[0, 9.9, 10.1]):
-            with self.assertRaises(AgentError) as caught:
-                self.transport.capture_layout("dev", timeout_ms=10000)
-        self.assertIs(caught.exception, failure)
-        self.assertEqual(shell.call_count, 1)
-        self.assertAlmostEqual(shell.call_args.kwargs["timeout_ms"], 100)
-        self.assertEqual(cleanup.call_args.kwargs["timeout_ms"], 1)
+        for verify in (None, self.fail):
+            failure = AgentError("HDC_TIMEOUT", "Timed out.")
+            with patch.object(self.transport, "shell", side_effect=failure) as shell, \
+                 patch.object(self.transport, "_cleanup") as cleanup, \
+                 patch("harmony_agent.transport.time.monotonic", side_effect=[0, 9.9, 10.1]):
+                with self.assertRaises(AgentError) as caught:
+                    self.transport.capture_layout("dev", timeout_ms=10000, check_boot=verify)
+            self.assertIs(caught.exception, failure)
+            self.assertEqual(shell.call_count, 1)
+            self.assertAlmostEqual(shell.call_args.kwargs["timeout_ms"], 100)
+            self.assertEqual(cleanup.call_args.kwargs["timeout_ms"], 1)
 
     def test_capture_missing_receipt_cleans_up_without_recapture(self):
         failure = AgentError("REMOTE_RESULT_UNKNOWN", "Missing receipt.")
@@ -283,13 +356,14 @@ class TransportTests(unittest.TestCase):
         cleanup.assert_called_once()
         self.assertEqual(cleanup.call_args.kwargs["timeout_ms"], 250)
 
-    def test_capture_bad_utf8_keeps_layout_error_and_hides_payload(self):
-        with patch("harmony_agent.transport.subprocess.run", return_value=subprocess.CompletedProcess([], 0, b"private\xff", b"")) as run:
-            with self.assertRaises(AgentError) as caught:
-                self.transport.capture_layout("dev")
-        self.assertEqual(caught.exception.code, "LAYOUT_INVALID")
-        self.assertNotIn("private", str(caught.exception.to_dict()))
-        self.assertEqual(run.call_count, 2)  # Read plus best-effort cleanup, no recapture.
+    def test_capture_bad_utf8_hides_payload_and_blocks_fallback_for_unverified_boot(self):
+        for verify, code in ((None, "LAYOUT_INVALID"), (self.fail, "HDC_ENCODING_ERROR")):
+            with patch("harmony_agent.transport.subprocess.run", return_value=subprocess.CompletedProcess([], 0, b"private\xff", b"")) as run:
+                with self.assertRaises(AgentError) as caught:
+                    self.transport.capture_layout("dev", check_boot=verify)
+            self.assertEqual(caught.exception.code, code)
+            self.assertNotIn("private", str(caught.exception.to_dict()))
+            self.assertEqual(run.call_count, 2)  # Read plus best-effort cleanup, no recapture.
 
     @unittest.skipUnless(shutil.which("sh"), "POSIX shell unavailable")
     def test_capture_script_cleanup_and_original_status(self):

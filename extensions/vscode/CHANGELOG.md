@@ -1,5 +1,19 @@
 # Harmony Agent for VS Code changelog
 
+## 0.20.49
+
+- Accept a single provisional tap as soon as a new preview page appears. Show it separately while the previous step finishes. Verify the stable image and the element before sending it, with no automatic coordinate fallback.
+- Read the device boot identifier and the complete control tree together on bundled element taps. Keep device enumeration, full post-action observation and restart checks.
+
+## 0.20.48
+
+- Show a provisional row for each preview gesture and remember the recording source locally. After two automatic preview sessions, default to Preview only until the user selects Auto.
+- Start element lookup during tap detection and use stable post-tap frames captured during readback. Recheck the element on the phone before sending a tap.
+- Put the latest recorded step and action log above the collapsible phone controls.
+- Show when a gesture is being processed and when the preview is ready again. Wait for a fresh image after recording a step, even if the screen looks the same.
+- Highlight elements under the pointer and begin a read-only lookup on hover in preview recording.
+- Ignore repeated taps while a step is pending. On a stable new page, accept one tap on a different target and verify it after the previous step succeeds. Preserve deliberate double taps and validate the same element across incidental screen updates.
+
 ## 0.20.46
 
 - Start device discovery while the workbench opens. Use HDC directly with the bundled runtime when possible and keep custom CLIs and project runtimes in control of their own devices.

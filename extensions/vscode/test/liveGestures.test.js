@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 const loadWebview = require("../test-support/loadWebview");
 
-async function setup(t) {
+async function setup(t,recording=false) {
     const { installLiveGestures } = await loadWebview("liveGestures");
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const handlers = new Map();
@@ -17,6 +17,7 @@ async function setup(t) {
         clientHeight: frame.height,
     };
     const gestures = installLiveGestures(canvas, {
+        recording:()=>recording,
         canTouch: () => true, getFrame: () => frame,
         point: ({ clientX, clientY }) => ({ x: clientX, y: clientY }),
         send: async input => { actions.push(input); return true; },
@@ -57,6 +58,40 @@ test("a double-click emits one double tap and the last pending single tap can be
     gestures.cancel();
     advance(350);
     assert.equal(actions.length, 2);
+});
+
+for (const recording of [true,false]) {
+    test(`rapid taps at different points ${recording?"keep only the first while recording":"remain separate outside recording"}`,async t=>{
+        const {actions,advance,pointer,gestures}=await setup(t,recording);
+        pointer("pointerdown",22,35);
+        pointer("pointerup",22,35);
+        assert.ok(gestures.pending);
+        advance(70);
+        pointer("pointerdown",84,95);
+        pointer("pointerup",84,95);
+        advance(400);
+        await new Promise(setImmediate);
+        assert.equal(gestures.pending,false);
+        const first={kind:"click",x:22,y:35}, second={kind:"click",x:84,y:95};
+        assert.deepEqual(actions,recording ? [first] : [first,second]);
+    });
+}
+
+test("recording preserves an intentional double tap but never queues a drag behind a tap",async t=>{
+    const {actions,advance,pointer}=await setup(t,true);
+    for (let i=0;i<2;i++) {
+        pointer("pointerdown",55,40);
+        pointer("pointerup",55,40);
+        advance(80);
+    }
+    pointer("pointerdown",10,30);
+    pointer("pointerup",10,30);
+    advance(40);
+    pointer("pointerdown",10,30);
+    advance(520);
+    pointer("pointerup",88,90);
+    await new Promise(setImmediate);
+    assert.deepEqual(actions,[{kind:"doubleClick",x:55,y:40},{kind:"click",x:10,y:30}]);
 });
 
 test("holding before movement drags, short fast movement flings, and two touchscreen fingers pinch once", async t => {

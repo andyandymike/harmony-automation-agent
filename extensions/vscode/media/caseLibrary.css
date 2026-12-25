@@ -15,12 +15,12 @@
 }
 #workbench .rec-stage .record-status { margin:0; flex-wrap:wrap; }
 #workbench .rec-stage .record-status strong { font-size:13px; color:var(--ink); }
-#workbench .rec-latest { padding:15px 0 9px; }
+#workbench .rec-latest { padding:12px 0 4px; }
 #workbench .rec-latest > small { display:flex; align-items:center; gap:6px; font-size:12px; }
 #workbench .rec-latest > small::before { content:""; width:16px; border-top:2px solid var(--accent); }
-#workbench .rec-current { display:flex; align-items:baseline; flex-wrap:wrap; gap:2px 12px; margin:5px 0 11px; }
-#workbench .rec-current > span:first-child { color:var(--accent); font:500 clamp(30px,4vw,48px)/1.1 var(--mono); letter-spacing:-.065em; }
-#workbench .rec-current > h1 { min-width:0; margin:0; font-size:clamp(18px,2vw,27px); }
+#workbench .rec-current { display:flex; align-items:baseline; flex-wrap:wrap; gap:4px 10px; margin:5px 0; }
+#workbench .rec-current > span:first-child { color:var(--accent); font:500 clamp(22px,4cqi,32px)/1.1 var(--mono); letter-spacing:-.045em; }
+#workbench .rec-current > h1 { min-width:0; margin:0; font-size:clamp(17px,3cqi,22px); }
 #workbench #rec-step-info > summary { width:fit-content; color:var(--muted); cursor:pointer; padding-block:4px; font-size:12px; }
 #workbench .rec-pending { color:var(--muted); }
 #workbench .rec-badge, #workbench .action-log .button.rec-badge {
@@ -77,12 +77,35 @@
 #workbench .rec-facts > div:first-child { border-inline-start-color:transparent; }
 #workbench .rec-facts dt,.rec-log-head small { font-size:12px; color:var(--muted); }
 #workbench .rec-facts dd { overflow-wrap:anywhere; }
-#workbench .rec-log-head { display:flex; align-items:baseline; flex-wrap:wrap; justify-content:space-between; gap:4px 12px; padding:8px 0; border-bottom:1px solid var(--line); }
+#workbench .rec-log-head { display:flex; align-items:baseline; flex-wrap:wrap; gap:4px 12px; padding:8px 0; border-bottom:1px solid var(--line); }
 #workbench .rec-log-head h2 { font-size:15px; }
+#workbench .rec-log-count { margin-inline-start:auto; font-variant-numeric:tabular-nums; }
+#workbench :is(#rec-pending-step,#rec-next-step):not([hidden]) {
+    display:grid; grid-template-columns:auto minmax(0,1fr) minmax(0,auto); align-items:baseline; gap:4px 12px;
+    padding:9px 8px 9px 6px; background:var(--selected); border-inline-start:2px dashed var(--accent);
+    border-bottom:1px solid var(--line); overflow-wrap:anywhere;
+}
+#workbench #rec-pending-step:has(+ #rec-next-step:not([hidden])) { background:transparent; border-inline-start-color:var(--line); }
+#workbench :is(#rec-pending-step,#rec-next-step) > span { color:var(--accent); font:11px/1.5 var(--mono); }
+#workbench :is(#rec-pending-step,#rec-next-step) > small { color:var(--accent); font-size:12px; }
+#workbench .log-section:has(#rec-pending-step:not([hidden])) #live-step-log .list-placeholder { display:none; }
 #workbench #live-step-log .action-log li { align-items:baseline; padding:8px; }
-#workbench #live-step-log[data-latest="true"] .action-log li:last-child { background:var(--selected); border-inline-start:2px solid var(--accent); padding-inline-start:6px; }
-#workbench #live-step-log[data-latest="true"] .action-log li:last-child::before { color:var(--accent); }
-#workbench .rec-stage .control-section { padding-top:10px; }
+#workbench #live-step-log[data-latest="true"]:not(:has(~ :is(#rec-pending-step,#rec-next-step):not([hidden]))) .action-log li:last-child { background:var(--selected); border-inline-start:2px solid var(--accent); padding-inline-start:6px; }
+#workbench #live-step-log[data-latest="true"]:not(:has(~ :is(#rec-pending-step,#rec-next-step):not([hidden]))) .action-log li:last-child::before { color:var(--accent); }
+#workbench .rec-stage .control-section { margin-top:12px; padding-top:0; border-top:1px solid var(--line); }
+#workbench #rec-control-panel > summary { padding:10px 2px; font-weight:600; color:var(--muted); }
+#workbench #rec-control-panel > summary:hover, #workbench #rec-control-panel[open] > summary { color:var(--ink); }
+#workbench #rec-control-inputs { margin:0; padding:0; border:0; min-width:0; }
+#workbench #rec-control-panel .toolbar { padding-bottom:5px; }
+#workbench #rec-control-panel #control-filter { flex:1 1 12rem; }
+@container (max-width:430px) {
+    #workbench :is(#rec-pending-step,#rec-next-step):not([hidden]) { grid-template-columns:auto minmax(0,1fr); gap:2px 6px; }
+    #workbench :is(#rec-pending-step,#rec-next-step) > small { grid-column:2; }
+    #workbench #live-step-log .action-log li { gap:6px; }
+    #workbench #live-step-log .rec-badge { max-width:36%; padding-inline:4px; }
+    #workbench .rec-current > h1 { flex:1 1 110px; }
+    #workbench #live-step-log { max-height:35vh; }
+}
 #app-shell[data-tab="recordings"] #tool-content { scrollbar-gutter:stable; }
 .case-library { min-width:0; padding:2px 12px 4px 0; border-inline-end:1px solid var(--line); }
 .case-library-head { display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:wrap; }

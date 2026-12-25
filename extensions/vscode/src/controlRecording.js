@@ -2,8 +2,22 @@
 
 const {ancestors,hitsAt,activeDialog} = require("../media/elementsLocator");
 const {buttonLabelTarget,controlTarget} = require("../media/pressTarget");
+const {isDeepStrictEqual} = require("node:util");
 
 const controlCommands = new Map([["click","press"],["swipe","scroll"],["fling","scroll"],["typeText","fill"],["back","back"]]);
+
+// A clock or animation can change the JPEG during a read. Only tolerate it
+// for an independently resolved, unchanged element on both sides of the tap.
+function sameRecordedTarget(origin, page, point, pick, cached) {
+    if (!origin?.complete || origin.truncated || !page?.complete || page.truncated ||
+        !pick?.node?.bundle || !(pick.locator?.id || pick.locator?.text || pick.locator?.description || pick.locator?.hint)) return false;
+    const before=cached ?? controlTarget(origin,"press",point);
+    if (!before.node || !isDeepStrictEqual(before.locator,pick.locator)) return false;
+    const context=(tree,target)=>[...ancestors(tree.nodes,target.node),target.node].map(node=>({
+        owner:node===target.owner, bounds:node.bounds, attributes:node.attributes,
+    }));
+    return isDeepStrictEqual(context(origin,before),context(page,pick));
+}
 
 // An empty button beside a caption can be an independent action. Only link
 // it to the row when a whole single-choice list identifies it as the radio.
@@ -183,4 +197,4 @@ function boundaryControls(page) {
             ({ref,id,type,label,editable,text,visible,selector,bundle,pressable,scrollable}));
 }
 
-module.exports = {controlCommands,controlTarget,phoneControlStep,phoneTouchHits,scrollDirection,boundaryControls,linkButtonLabels,buttonLabelTarget};
+module.exports = {controlCommands,controlTarget,sameRecordedTarget,phoneControlStep,phoneTouchHits,scrollDirection,boundaryControls,linkButtonLabels,buttonLabelTarget};

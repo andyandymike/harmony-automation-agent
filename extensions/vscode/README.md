@@ -8,10 +8,10 @@ Follow the [illustrated guide](https://github.com/andyandymike/harmony-automatio
 
 ## Install
 
-The `0.20.46` VSIX includes the Harmony Agent runtime. You can use the workbench without installing a separate CLI, wheel or pip package.
+The `0.20.49` VSIX includes the Harmony Agent runtime. You can use the workbench without installing a separate CLI, wheel or pip package.
 
 1. Install desktop VS Code 1.101 or later and Python 3.10+ on the computer that connects to your phone. For device access, install official HDC through the DevEco SDK or HarmonyOS Command Line Tools.
-2. In VS Code, choose **Extensions → Install from VSIX…** and select `harmony-agent-workbench-0.20.46.vsix`.
+2. In VS Code, choose **Extensions → Install from VSIX…** and select `harmony-agent-workbench-0.20.49.vsix`.
 3. Open a trusted workspace and click **Harmony Agent** in the Activity Bar. The workbench checks for installed tools. On a Mac, you can launch VS Code from Finder. Discovery checks common DevEco Studio, Homebrew and Python locations even when those tools are absent from PATH.
 
 The workbench looks for your phone as it opens. Unlock the phone and approve debugging if prompted. Keep the workbench visible while waiting and it will check again automatically. Choose a device if several are connected. After a manual disconnect, select **Reconnect**.
@@ -43,7 +43,7 @@ For a local build, clone the [project repository](https://github.com/andyandymik
 ```sh
 cd extensions/vscode
 npm run package
-code --install-extension ./harmony-agent-workbench-0.20.46.vsix
+code --install-extension ./harmony-agent-workbench-0.20.49.vsix
 ```
 
 If the `code` command is unavailable, install the generated VSIX from the Extensions menu. For a separate CLI to run from your terminal, follow the [standalone installation guide](https://github.com/andyandymike/harmony-automation-agent/blob/main/docs/installation.md).
@@ -108,7 +108,13 @@ The case exploration report shows whether the script reached the starting point 
 
 ## Record by hand
 
-Above the phone preview, choose **Auto** or **Preview only**, then select **Start recording**. Auto uses the first screen you touch until you finish. Preview only starts faster by skipping phone touch monitoring. In **Tests**, browse earlier groups of 40 steps or return to the latest step. Finish recording to see the full list.
+Above the phone preview, choose **Auto** or **Preview only**, then select **Start recording**. Auto uses the first screen you touch until you finish. After two consecutive automatic recordings in the preview, the next session defaults to **Preview only** for a faster start. To record touches on the phone, choose **Auto** again. Your manual choice is remembered locally.
+
+In **Elements** mode, hover over the target in the preview. Green outlines an identified element. Amber indicates multiple matches and gray means no match yet. Hovering never operates the phone.
+
+A tap immediately appears as a temporary step. When **Tap a new target** appears on the new page, click a different control once. A second row marks the pending tap. No need to click again. The recorder waits for the first step to succeed and the screen to stabilize, then checks the new element. If the screen changes or the element cannot be verified, that tap is dropped even if you allowed automatic positions. Check the refreshed preview before continuing. For other gestures, wait for **Recorded · Ready**.
+
+In **Tests**, browse earlier groups of 40 steps or return to the latest step. Finish recording to see the full list.
 
 Each recording starts in **Elements** mode. Switch to **Coordinates** above the preview before recording or while recording. Switching affects future steps only.
 

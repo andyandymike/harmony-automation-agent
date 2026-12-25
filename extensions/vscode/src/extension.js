@@ -9,13 +9,14 @@ const vscode = require("vscode");
 const { AgentClient } = require("./agent");
 const { discoverDevices } = require("./deviceDiscovery");
 const { RecordingWorker } = require("./recordingWorker");
+const { RecordingSource } = require("./recordingSource");
 const journal = require("./recordingJournal");
 const { ProjectRuntime, projectHdc, pythonPath, toolPath } = require("./projectRuntime");
 const { Environment } = require("./environment");
 const { pageView, recordedPlan, moveListItem, runView, withAuthoredTargets, compareRuns, deviceRecordingFormat } = require("./model");
 const { summarizePlan, caseExplorationCheckpoints } = require("./planSummary");
 const { startRecorder, replayGesture, validateRecording } = require("./deviceRecorder");
-const { controlCommands, controlTarget, phoneTouchHits, scrollDirection, boundaryControls, buttonLabelTarget } = require("./controlRecording");
+const { controlCommands, controlTarget, sameRecordedTarget, phoneTouchHits, scrollDirection, boundaryControls, buttonLabelTarget } = require("./controlRecording");
 const { acceptPhonePage, resolvePhoneStep, transientLayout } = require("./phoneRecording");
 const {canPressDirect} = require("../media/pressTarget");
 const {dialogContent} = require("../media/elementsLocator");
@@ -73,6 +74,7 @@ const localCaseActions = new Set(["openPlan", "editPlan", "caseOpen", "caseNew",
 class Workbench {
     constructor(context) {
         this.context = context;
+        this.recordingSource = new RecordingSource(context.globalState);
         this.storage = context.storageUri || context.globalStorageUri;
         this.workspaceStateDir = path.join(this.storage.fsPath, "agent");
         this.previewDir = path.join(this.storage.fsPath, "inspector-preview");
@@ -747,8 +749,11 @@ class Workbench {
         try {
             await operation;
         } catch (error) {
-            this.state.error = this.errorMessage(error);
-            return this.state.error;
+            const message=this.errorMessage(error);
+            // Stale taps are handled beside the preview and refresh it. Don't
+            // leave a second, persistent error over the saved step list.
+            if (message!==this.text.recordingScreenChanged) this.state.error=message;
+            return message;
         } finally {
             this.inspectorPhase=undefined;
             this.runtimeOperation = false;
@@ -803,7 +808,12 @@ class Workbench {
             case "observe": await this.observe(); break;
             case "openApp": await this.openApp(); break;
             case "screenshot": await this.takeScreenshot(); break;
-            case "action": await this.act(message); break;
+            case "action": {
+                const origin=this.livePanel?.screenRevision;
+                await this.act(message);
+                if (this.state.recording) this.livePanel?.refreshAfterInput({page:this.state.page,origin,fromList:true});
+                break;
+            }
             case "startRecord": await this.startRecording(message); break;
             case "setRecordingMode": await this.setRecordingMode(message.stepFormat); break;
             case "restoreCoordinatePrompts":
@@ -894,28 +904,37 @@ class Workbench {
         if (!device || device !== this.state.device || !this.state.devices.includes(device)) throw new Error(this.text.selectDevice);
     }
 
-    async sendLiveGesture(device, input, isCurrent, sessions, anchor, photo) {
+    async sendLiveGesture(device, input, isCurrent, sessions, anchor, photo, screen=this.livePanel?.screenRevision, pipeline) {
         if (this.state.deviceDisconnected || this.state.device !== device || !isCurrent()) return this.text.liveChanged;
         const {draft, recording} = this.state;
         if (draft && (!recording || draft.uncertain || draft.location === "phone")) return this.text.liveRecording;
-        const screen = this.livePanel?.screenRevision;
+        const capture=this.capture, touches=capture?.touches;
+        const origin=this.recordingControls && input.kind==="click" &&
+            this.livePanel?.pairedControls(capture ? capture.page : this.state.page,screen,input);
+        const before=origin && this.livePanel.cachedPressTarget?.(origin,input);
+        const guard=origin && this.livePanel.localTargetGuard?.(screen,input);
         let cancelled = false;
         const error = await this.perform(async () => {
             if (!isCurrent()) throw new Error(this.text.liveChanged);
             if (draft?.location === "phone") throw new Error(this.text.liveRecording);
             if (draft?.location === "auto") await this.startPreviewRecording(draft);
             const evidence={photo};
+            if (pipeline?.strict && (!this.recordingControls || input.kind!=="click" || !origin))
+                throw new Error(this.text.recordingScreenChanged);
             if (this.recordingControls) {
-                const checkOrigin=()=>{
-                    if (input.kind==="click" && screen!==this.livePanel?.screenRevision)
+                const checkOrigin=(page,pick)=>{
+                    const changed=screen!==this.livePanel?.screenRevision;
+                    const requireProof=Boolean(pipeline?.next && changed);
+                    if (input.kind==="click" && (pipeline?.strict || changed) &&
+                        (capture?.touches!==touches || (guard ? !guard(origin,requireProof) : requireProof) ||
+                            !sameRecordedTarget(origin,page,input,pick,before)))
                         throw new Error(this.text.recordingScreenChanged);
                 };
-                checkOrigin();
                 // Only a failed lookup can offer this choice. A failed command might already have run.
-                const issue = await this.recordControlGesture(input,isCurrent,anchor,evidence,checkOrigin);
+                const issue = await this.recordControlGesture(input,isCurrent,anchor,evidence,checkOrigin,pipeline);
                 if (!issue) return;
                 evidence.issue=issue;
-                if (screen !== this.livePanel?.screenRevision) throw new Error(this.text.recordingScreenChanged);
+                if (pipeline?.strict || screen !== this.livePanel?.screenRevision) throw new Error(this.text.recordingScreenChanged);
                 evidence.screen=screen;
                 const started = Date.now();
                 const approved = await this.confirmCoordinateStep(draft,input,issue);
@@ -1010,7 +1029,7 @@ class Workbench {
         await this.refreshInspector(isCurrent);
     }
 
-    async recordControlGesture(input, isCurrent, anchor, evidence, checkOrigin) {
+    async recordControlGesture(input, isCurrent, anchor, evidence, checkOrigin, pipeline) {
         if (!isCurrent()) throw new Error(this.text.liveChanged);
         const command = controlCommands.get(input.kind);
         if (command === "back") {
@@ -1029,16 +1048,23 @@ class Workbench {
             this.state.page = this.state.liveImage = undefined;
             let page, pick, started;
             const fields = command === "scroll" ? {direction} : command === "fill" ? {text:input.text} : {};
-            const result = await worker.request(command, fields, observation => {
+            const choose=observation=>{
                 if (!current()) throw new Error(this.text.liveChanged);
-                checkOrigin();
                 page = pageView(observation,{elements:true});
                 evidence.page=page;
-                pick = controlTarget(page,command,anchor || input);
+                const selected=controlTarget(page,command,anchor || input);
+                checkOrigin(page,selected);
+                pick = selected;
                 if (pick.issue) return;
+                pipeline?.progress("executing");
                 started = Date.now();
                 return {frameId:page.frameId,ref:pick.node.ref,locator:pick.locator};
-            }).catch(error=>{
+            };
+            const acknowledged=command==="press" && pipeline ? ()=>pipeline.progress("acknowledged") : undefined;
+            const prepared=pipeline?.claim?.(worker,choose,acknowledged);
+            if (prepared && pipeline.fromHover) pipeline.strict=true;
+            const request=prepared ?? worker.request(command,fields,choose,acknowledged);
+            const result = await request.catch(error=>{
                 if (pick?.node) this.checkUncertain(error,command,pick.node,pick.locator,fields);
                 throw error;
             });
@@ -1060,10 +1086,12 @@ class Workbench {
             if (!["INVALID_LAYOUT","LAYOUT_INVALID","LAYOUT_TOO_LARGE"].includes(error.code)) throw error;
         }
         if (!isCurrent()) throw new Error(this.text.liveChanged);
-        checkOrigin();
         evidence.page=this.state.page;
-        const {node,locator,issue} = controlTarget(this.state.page,command,anchor || input);
+        const selected=controlTarget(this.state.page,command,anchor || input);
+        checkOrigin(this.state.page,selected);
+        const {node,locator,issue}=selected;
         if (issue) return issue;
+        pipeline?.progress("executing");
         await this.act({command,ref:node.ref,direction,text:input.text,frameId:this.state.page.frameId},locator);
     }
 
@@ -1470,6 +1498,8 @@ class Workbench {
         delete this.state.aiResults.check;
         this.state.draft = draft;
         this.state.recording = true;
+        this.recordingSource.begin(draft);
+        if (controls) this.livePanel?.pairControls(initialPage,beforeRead);
         if (!onPhone) return;
 
         this.state.page = undefined;
@@ -1626,7 +1656,7 @@ class Workbench {
         });
     }
 
-    async stopRecording() {
+    async stopRecording({discard = false} = {}) {
         const draft = this.state.draft;
         if (!this.state.recording || !draft) return;
         if (draft.uncertain && this.panel) throw new Error(this.text.recordingCheckPhone);
@@ -1655,6 +1685,7 @@ class Workbench {
             draft.end = draft.stepFormat === "controls" ? boundaryControls(endPage) : [];
             this.state.mode = "workflow";
         }
+        if (!discard && this.state.draft === draft) await this.recordingSource.complete(draft);
         if (!draft.uncertain && !draft.steps.length && !draft.removedSteps?.length && this.state.draft===draft) {
             this.state.draft = undefined;
             this.state.mode = "recordings";
@@ -1671,7 +1702,7 @@ class Workbench {
         if (asked && !await confirm()) return;
         if (this.state.draft !== draft) return;
         if (draft.uncertain) journal.confirmOutcome(draft,draft.uncertain,false);
-        await this.stopRecording();
+        await this.stopRecording({discard:true});
         // Stopping a phone capture can deliver the last gesture asynchronously.
         if (!asked && hasSteps() && !await confirm()) return;
         if (this.state.draft !== draft) return;

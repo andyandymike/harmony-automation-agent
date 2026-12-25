@@ -532,11 +532,16 @@ class Agent:
                     "warnings": [] if boot else ["Device boot identity is unavailable; refs are rechecked against a fresh observation before actions."]}
 
     def _check_device(self, name, session):
+        self._check_connected(name, session)
+        self._check_boot(name, session, self.transport.boot_id(session["device"]))
+
+    def _check_connected(self, name, session):
         if session["device"] not in self.transport.devices():
             session["frameValid"] = False
             self.store.save(name, session)
             raise AgentError("DEVICE_DISCONNECTED", "The attached device is no longer connected. Reconnect, then observe again.")
-        boot = self.transport.boot_id(session["device"])
+
+    def _check_boot(self, name, session, boot):
         if boot and not session.get("bootId"):
             session.update(bootId=boot, epoch=uuid.uuid4().hex, frame=None, frameValid=False)
             self.store.save(name, session)
@@ -559,7 +564,7 @@ class Agent:
     def _runtime_capabilities(self, device):
         return {key: value for key, value in self.transport.capabilities(device).items() if key != "help"}
 
-    def _capture(self, session, *, timeout_ms=None):
+    def _capture(self, session, *, timeout_ms=None, check_boot=False):
         self._interrupt()
         if self._budget is not None:
             self._budget.consume_capture()
@@ -569,7 +574,10 @@ class Agent:
         with (profiler() if callable(profiler) else nullcontext(None)) as details:
             try:
                 with self._measure("capture"):
-                    raw = transport.capture_layout(session["device"], **({"timeout_ms": timeout_ms} if timeout_ms is not None else {}))
+                    options = {"timeout_ms": timeout_ms} if timeout_ms is not None else {}
+                    if check_boot:
+                        options["check_boot"] = lambda boot: self._check_boot(session["name"], session, boot)
+                    raw = transport.capture_layout(session["device"], **options)
             finally:
                 if details is not None:
                     self._capture_details["instrumentedCaptures"] += 1
@@ -879,6 +887,9 @@ class Agent:
                 return
             time.sleep(min(remaining, 0.05))
 
+    def _press(self, device, node):
+        self.transport.tap(device, round(node["center"]["x"]), round(node["center"]["y"]))
+
     def _action(self, name, session, command, params):
         started = time.monotonic()
         operation = uuid.uuid4().hex
@@ -957,7 +968,7 @@ class Agent:
             dispatch_started = time.monotonic()
             action.update(status="unknown", dispatched="unknown")
             if command == "press":
-                self.transport.tap(device, round(node["center"]["x"]), round(node["center"]["y"]))
+                self._press(device, node)
             elif command == "fill":
                 input_selector, input_remaining = self._replace_text(session, node, params["text"], params.get("timeout_ms", DEFAULT_INPUT_TIMEOUT_MS), result)
                 observation = result.pop("_lastInputObservation", observation)

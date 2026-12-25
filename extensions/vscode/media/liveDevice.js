@@ -1,7 +1,9 @@
 import { vscode } from "./bridge.js";
 import { updateWorkspaceRail } from "./workspaceRail.js";
 import { installLiveGestures } from "./liveGestures.js";
-import { deviceConnection, preparingElements } from "./recordingWorkspace.js";
+import { installRecordingHover } from "./recordingHover.js";
+import { installNextTap, bodySample, pageChanged } from "./recordingNextTap.js";
+import { deviceConnection, preparingElements, syncRecordingInputs } from "./recordingWorkspace.js";
 import { decisionView, recordedFrame, markTap } from "./recordingDecision.js";
 
 const byId = id => document.getElementById(id);
@@ -22,12 +24,19 @@ let state;
 let frame;
 let requestPending = false;
 let sending;
+let pendingGesture;
 let lastTap;
+let gestureId = 0;
+let recorded = false;
+
+function waitingForControlImage() {
+    return state?.recording && state.controlImage && !(frame?.epoch===state.epoch && frame.imageId>=state.controlImage);
+}
 
 function canTouch() {
     return frame?.epoch === state?.epoch && state?.streaming && !state.disconnected && !state.error &&
         !state.picking && !preparingElements(state) && !state.uncertain && !state.decision && !state.busy && !sending && !changingMode &&
-        (!state.draftLocation || (state.recording && state.draftLocation !== "phone"));
+        !nextTap.checking && !waitingForControlImage() && (!state.draftLocation || (state.recording && state.draftLocation !== "phone"));
 }
 
 function buttonText(id, text) {
@@ -47,7 +56,7 @@ function setKeyboardOpen(open, focus = false) {
 }
 
 function updateKeyboard() {
-    const editable = Boolean(canTouch());
+    const editable = canTouch() && !(state.recording && gestures.pending);
     textField.readOnly = !editable;
     sendText.disabled = !editable || !textField.value;
 }
@@ -87,19 +96,39 @@ function status() {
     const preparing = preparingElements(state);
     const loading = !state.picking && (device.kind==="checking" || device.kind==="connected" &&
         (preparing || state.streaming && frame?.epoch!==state.epoch));
-    const label = state.review ? t.recordOffline : state.uncertain ? t.recordPaused :
+    const recordingPhase = !recordingHere || state.decision || state.uncertain || state.review ||
+        state.picking || device.kind !== "connected" || !state.streaming ? "" :
+        sending?.result || waitingForControlImage() ? "syncing" :
+        sending || gestures.pending || state.busy || nextTap.checking ? "processing" : canTouch() ? "ready" : "";
+    const preview=byId("live-preview").dataset;
+    preview.recordState=recordingPhase;
+    preview.nextTap=String(nextTap.available);
+    preview.nextBase=nextTap.checking ? String(nextTap.base+1) : "";
+    const action=recordingHere && (sending || gestures.pending && pendingGesture);
+    preview.recordGesture=action?.kind || "";
+    preview.recordBase=String(action?.base ?? "");
+    preview.recordStage=action?.stage || "";
+    const pending = recordingPhase === "processing" || recordingPhase === "syncing";
+    syncRecordingInputs(pending || Boolean(state.decision || state.uncertain),t);
+    const label = state.review ? t.recordOffline : state.uncertain || state.decision ? t.recordPaused :
         state.picking ? t.stationFrozenScreen : device.kind!=="connected" || preparing ? device.status :
-        sending && state.recording && !state.decision ? t.recordPendingAction :
+        nextTap.checking ? t.recordingNextChecking : nextTap.available ? t.recordingNextTap :
+        recordingPhase==="processing" && sending?.stage==="acknowledged" ? t.recordingResponded :
+        recordingPhase === "processing" ? t.recordingProcessing :
+        recordingPhase === "syncing" ? (sending?.result?.error || sending?.result?.cancelled ? t.recordingResync : t.recordingSyncing) :
+        recordingPhase === "ready" ? (recorded ? t.recordingDone : t.recordingReady) :
         frame?.epoch !== state.epoch ? waiting :
         state.recording && state.draftLocation === "phone" ? t.recordPhoneActive :
         !canTouch() && !sending ? t.liveViewOnly : t.liveOn;
     if (status.textContent!==label) status.textContent = label;
-    status.dataset.loading = String(Boolean(loading));
-    status.dataset.live = String(Boolean(frame && frame.epoch === state.epoch && state.streaming && !state.picking && !preparing));
+    status.dataset.loading = String(Boolean(loading || pending && !nextTap.available));
+    status.dataset.live = String(Boolean(frame && frame.epoch === state.epoch && state.streaming &&
+        !state.picking && !preparing && !state.decision && !state.uncertain));
     updateEmpty(device);
     screenCanvas.hidden = !frame || state.picking;
-    screenCanvas.dataset.touch = String(Boolean(canTouch()));
-    const disabled = !canTouch();
+    const disabled = !canTouch() || pending;
+    screenCanvas.dataset.touch = String(!disabled || nextTap.available);
+    screenCanvas.setAttribute("aria-busy",String(pending && !nextTap.available));
     for (const button of navigation) {
         button.disabled = disabled;
         button.title = button.id === "recents" ? t.stationRecentsHelp : "";
@@ -111,14 +140,14 @@ function status() {
         recordingHere ? t.stationRecordedTextHelp : t.stationPhoneTextHelp;
     const record = byId("record");
     record.hidden = !(state.recording || canOfferRecording());
-    record.disabled = Boolean(changingMode || state.busy || state.uncertain || preparing || (!state.recording && !state.connected));
+    record.disabled = Boolean(changingMode || sending || nextTap.checking || state.busy || state.uncertain || preparing || (!state.recording && !state.connected));
     recordSource.hidden = record.hidden || state.recording || Boolean(state.casePicking);
-    recordSource.disabled = record.disabled || Boolean(sending);
+    recordSource.disabled = record.disabled;
     byId("recording-mode").hidden = record.hidden || Boolean(state.casePicking);
     const format = state.recording ? state.draftFormat : nextRecordingFormat;
     for (const [name, button] of Object.entries(modeButtons)) {
         button.setAttribute("aria-pressed", String(name === format));
-        button.disabled = Boolean(record.disabled || sending || state.disconnected);
+        button.disabled = Boolean(record.disabled || state.disconnected || waitingForControlImage());
     }
     record.dataset.recording = String(state.recording);
     buttonText("record", state.recording ? t.finish : t.beginRecording);
@@ -142,7 +171,10 @@ function status() {
     byId("last-tap").textContent = lastTap && !state.picking && !recordingControls ? `${t.stationLastTap}  ${lastTap.x}, ${lastTap.y}` : "";
     byId("gesture-help").hidden = !(state.picking || canTouch() || sending);
     byId("gesture-help").textContent = state.picking ? t.stationPickHint :
+        recordingPhase==="ready" && recorded && frame?.sameScreen && state.steps ?
+            t.recordingSameScreen.replace("{n}",state.steps) :
         recordingControls ? t.stationRecordedControlHint : t.liveGestureHint;
+    hover.sync();
 }
 
 function feedback(message, failure = false) {
@@ -155,6 +187,7 @@ function feedback(message, failure = false) {
 let canvasLost = false;
 function clearFrame() {
     frame = undefined;
+    nextTap.cancel();
     gestures.cancel();
     if (state) status();
 }
@@ -169,26 +202,39 @@ screenCanvas.addEventListener("contextrestored", () => {
     if (state) request();
 });
 
-function request() {
+function request(comparison) {
     if (!state.streaming || requestPending || canvasLost) return;
     requestPending = true;
     const drawnImage = frame?.epoch === state.epoch && frame?.imageId;
-    postLive({ type: "nextFrame", epoch: state.epoch, ...(drawnImage && {drawnImage}) });
+    postLive({ type: "nextFrame", epoch: state.epoch, ...(drawnImage && {drawnImage}), ...comparison });
 }
 
 function update(message) {
     const epochChanged = state?.epoch !== message.epoch;
-    const screenChanged = epochChanged || state?.picking !== message.picking || preparingElements(state)!==preparingElements(message) ||
-        state?.disconnected !== message.disconnected || state?.recording !== message.recording || state?.draftLocation !== message.draftLocation ||
+    const interrupted = epochChanged || state?.device !== message.device || !message.connected || message.disconnected ||
+        message.error || !message.streaming;
+    // The first acknowledged preview tap resolves Auto before the workbench
+    // publishes its new state. Keep this one in-flight gesture across that handoff.
+    const resolvedAuto=state?.draftLocation==="auto" && message.draftLocation==="preview" &&
+        sending?.stage==="acknowledged" && message.recording;
+    const screenChanged = interrupted || state?.picking !== message.picking || preparingElements(state)!==preparingElements(message) ||
+        state?.disconnected !== message.disconnected || state?.recording !== message.recording ||
+        (!resolvedAuto && state?.draftLocation !== message.draftLocation) ||
         state?.draftFormat !== message.draftFormat;
     if (!message.connected || message.disconnected || message.error) frame = undefined;
     if (epochChanged) {
         const keepFrame = state?.device === message.device && !message.error && (state?.picking || message.picking);
         if (!keepFrame) frame = undefined;
-        requestPending = false;
-        resolveSend(false);
     }
+    if (interrupted) requestPending = false;
+    if (screenChanged || message.decision || message.uncertain || message.review) nextTap.reset();
+    if (interrupted || state?.recording && !message.recording) {
+        resolveSend(false);
+        markTap();
+    }
+    if (message.busy) recorded = false;
     if (screenChanged) {
+        recorded = false;
         lastTap = undefined;
         feedback();
         gestures.cancel();
@@ -196,6 +242,7 @@ function update(message) {
         textField.value = "";
     }
     const switchedDevice = state?.device !== message.device;
+    const sourceChanged = !state || switchedDevice || state.recordSource!==message.recordSource;
     if (switchedDevice || (state?.recording && !message.recording)) nextRecordingFormat = "controls";
     if (!message.busy) changingMode = false;
     state = message;
@@ -204,7 +251,7 @@ function update(message) {
     if (!state.recording || state.review || epochChanged) markTap();
     const t = state.text;
     byId("recording-mode-label").textContent = t.recordingMode;
-    if (switchedDevice) recordSource.value = "auto";
+    if (sourceChanged) recordSource.value = message.recordSource==="preview" ? "preview" : "auto";
     recordSource.setAttribute("aria-label",t.recordSource);
     recordSource.title = t.recordSourceHelp;
     byId("record-source-auto").textContent = t.recordAutoSource;
@@ -225,12 +272,54 @@ function update(message) {
     textField.setAttribute("aria-label", t.stationPhoneText);
     sendText.textContent = t.stationSendPhoneText;
     screenCanvas.setAttribute("aria-label", t.liveScreenAlt);
-    screenCanvas.title = preparingElements(state) ? t.stationKeepScreen : t.liveGestureHint;
+    screenCanvas.title = preparingElements(state) ? t.stationKeepScreen :
+        state.recording && state.draftFormat==="controls" && state.draftLocation!=="phone" ? "" : t.liveGestureHint;
     updateWorkspaceRail(preparingElements(state) ? {...state,busy:true} : state);
     setPreviewExpanded(!switchedDevice && byId("live-preview").dataset.expanded === "true");
     status();
     if (message.focusPreview) byId("live-title").focus();
     request();
+}
+
+// Read pixels only when a changed JPEG could extend a control pairing.
+// These buffers are local to this draw and never leave the webview.
+function bodyPixels(top) {
+    try {
+        const {width,height}=screenCanvas;
+        const {data}=context.getImageData(0,top,width,height-top);
+        if (data.byteLength!==width*(height-top)*4) return;
+        return new Uint32Array(data.buffer,data.byteOffset,data.byteLength/4);
+    } catch { return undefined; }
+}
+
+function comparePixels(before,after,{imageId,top}) {
+    if (!before?.length || before.length!==after?.length) return;
+    // Keep only the enclosing rectangle of all differences. A wide edit
+    // needs no further readback work and cannot extend a pairing.
+    const {width,height}=screenCanvas;
+    const side=Math.min(128,Math.min(width,height)/8);
+    let left=width, first=height, right=0, bottom=0;
+    for (let i=0;i<before.length;i++) {
+        if (before[i]===after[i]) continue;
+        const x=i%width,y=top+Math.floor(i/width);
+        left=Math.min(left,x);
+        first=Math.min(first,y);
+        right=Math.max(right,x+1);
+        bottom=Math.max(bottom,y+1);
+        if (right-left>side || bottom-first>side || (right-left)*(bottom-first)>width*height/200) return;
+    }
+    if (!right) return {sameBodyAs:imageId};
+    return {bodyChange:{imageId,bounds:{left,top:first,right,bottom}}};
+}
+
+// A local highlight is safe earlier than a phone action. A real page change
+// is required even for the highlight, and the host still has to prove stability.
+function offerNext(message) {
+    const parent=message.nextCandidate || message.nextTap;
+    if (!parent || parent!==sending?.gestureId || sending.result || sending.dropped ||
+        sending.stage!=="acknowledged" || sending.geometry!==frame.geometry || !sending.sample) return;
+    if (nextTap.available || nextTap.checking || pageChanged(sending.sample,bodySample(screenCanvas)))
+        nextTap.offer(sending,frame,message.nextTap===parent);
 }
 
 async function draw(message) {
@@ -239,48 +328,92 @@ async function draw(message) {
     if (message.unchanged) {
         if (!message.imageId || frame?.epoch !== state.epoch || frame.geometry !== message.geometry ||
             frame.imageId !== message.imageId) clearFrame();
+        else offerNext(message);
         requestPending = false;
         request();
         return;
     }
     try {
         const bitmap = await createImageBitmap(new Blob([message.data], { type: message.mime }));
-        if (!state.streaming || state.epoch !== message.epoch) { bitmap.close(); return; }
+        if (!state.streaming || state.epoch !== message.epoch ||
+            (frame?.epoch === message.epoch && frame.imageId > message.imageId)) { bitmap.close(); return; }
         if (canvasLost) { bitmap.close(); requestPending = false; return; }
-        if (screenCanvas.width !== bitmap.width || screenCanvas.height !== bitmap.height) {
+        const resized=screenCanvas.width!==bitmap.width || screenCanvas.height!==bitmap.height;
+        if (resized) {
             screenCanvas.width = bitmap.width;
             screenCanvas.height = bitmap.height;
         }
+        const compare=message.compareBody;
+        const before=!resized && compare && state.recording && state.draftFormat==="controls" &&
+            frame?.epoch===message.epoch && frame.geometry===message.geometry &&
+            Number.isSafeInteger(compare.imageId) && compare.imageId>0 && compare.imageId+1===message.imageId &&
+            Number.isInteger(compare.top) && compare.top>0 && compare.top<=bitmap.height/10 &&
+            frame.width===bitmap.width && frame.height===bitmap.height && frame.imageId===compare.imageId &&
+            bitmap.width===message.width && bitmap.height===message.height &&
+            bodyPixels(compare.top);
         context.drawImage(bitmap, 0, 0);
         bitmap.close();
+        const comparison=before && comparePixels(before,bodyPixels(compare.top),compare);
         const geometryChanged = frame?.epoch !== message.epoch || frame.geometry !== message.geometry;
         if (geometryChanged) {
             gestures.cancel();
             lastTap = undefined;
         }
-        frame = { epoch: message.epoch, geometry: message.geometry, width: message.width, height: message.height, imageId:message.imageId };
-        if (geometryChanged) status();
+        const waiting=waitingForControlImage();
+        const wasSame=frame?.sameScreen;
+        frame = { epoch: message.epoch, geometry: message.geometry, width: message.width, height: message.height,
+            imageId:message.imageId, sameScreen:message.sameScreen };
+        nextTap.redraw(frame,message);
+        offerNext(message);
+        hover.sync();
+        if (sending?.result && frame.imageId >= sending.result.waitForImage) finishGesture(sending.result);
+        else if (waiting && !waitingForControlImage()) { recorded=true; status(); }
+        else if (geometryChanged || wasSame) status();
         requestPending = false;
-        request();
+        request(comparison);
     } catch {
         postLive({ type: "decodeError", epoch: message.epoch });
     }
 }
 
 window.addEventListener("message", ({ data }) => {
+    if (data.type === "hoverResult") hover.receive(data);
     if (data.type === "state") update(data);
     if (data.type === "frame") void draw(data);
     if (data.type === "recordedFrame") void recordedFrame(data);
-    if (data.type === "gestureResult" && state?.epoch === data.epoch) {
-        const sent = !data.error && !data.cancelled;
-        if (sent && sending?.tap && sending.geometry === frame?.geometry && !state.picking) lastTap = sending.tap;
-        resolveSend(sent);
-        markTap();
-        if (!state.uncertain)
-            feedback(data.error || (data.cancelled ? state.text.recordingSkipped : state.text.liveSent), Boolean(data.error));
+    if (data.type==="gestureStage" && sending && !sending.result && state?.epoch===data.epoch &&
+        data.gestureId===sending.gestureId && ["executing","acknowledged"].includes(data.stage)) {
+        sending.stage=data.stage;
         status();
     }
+    if (data.type === "gestureResult" && state?.epoch === data.epoch && sending && !sending.result &&
+        (data.gestureId === undefined || data.gestureId === sending.gestureId)) {
+        // The phone can acknowledge input before its new screenshot has
+        // arrived, or while that image is still decoding in the webview.
+        if (!nextTap.checking) markTap();
+        if (!state.uncertain && Number.isSafeInteger(data.waitForImage) && data.waitForImage > 0 &&
+            !(frame?.epoch === data.epoch && frame.imageId >= data.waitForImage)) {
+            sending.result = data;
+            if (data.error) feedback(data.error,true);
+            status();
+            request();
+        } else finishGesture(data);
+    }
 });
+
+function finishGesture(data) {
+    const sent = !data.error && !data.cancelled && !state.uncertain;
+    const dropped=sent && sending.dropped;
+    if (sent && sending.tap && sending.geometry === frame?.geometry && !state.picking) lastTap = sending.tap;
+    recorded = state.recording && sent;
+    resolveSend(sent);
+    if (dropped) feedback(state.text.recordingNextDropped,true);
+    else if (!state.uncertain)
+        feedback(data.error || (data.cancelled ? state.text.recordingSkipped : recorded ? "" : state.text.liveSent), Boolean(data.error));
+    if (sent) nextTap.complete(data,state.steps);
+    else { nextTap.reset(); markTap(); }
+    status();
+}
 
 // Use the pixels actually drawn by object-fit: contain. The native touch grid
 // can be larger than the decoded preview, especially on high-density phones.
@@ -303,40 +436,96 @@ function resolveSend(ok) {
     action?.resolve(ok);
 }
 
-function send(input, anchor, imageId) {
-    if (!canTouch()) return Promise.resolve(false);
+const hover=installRecordingHover(screenCanvas,{
+    postLive,point,getFrame:()=>frame,language:()=>state?.language,
+    enabled:()=>state?.recording && state.draftFormat==="controls" &&
+        ["auto","preview"].includes(state.draftLocation) && canTouch() && !gestures.pending &&
+        !screenCanvas.hidden && !state.review,
+});
+
+const nextTap=installNextTap(screenCanvas,{
+    point,current:view=>view===frame && view.epoch===state.epoch && state.recording && !document.hidden &&
+        (state.draftLocation==="preview" || state.draftLocation==="auto" && sending?.stage==="acknowledged") &&
+        state.draftFormat==="controls" && !state.picking &&
+        !state.review && !state.uncertain && !state.decision && !changingMode,
+    changed:(dropped,at)=>{
+        if (dropped) {
+            if (sending) sending.dropped=true;
+            markTap();
+            feedback(state.text.recordingNextDropped,true);
+        }
+        if (at) markTap(frame,at);
+        status();
+    },
+    dispatch:(at,view,parent)=>{
+        if (canTouch()) void send({kind:"click",...at},undefined,view.imageId,parent);
+        else feedback(state.text.recordingNextDropped,true);
+    },
+});
+
+function send(input, anchor, imageId, afterGesture) {
+    if (!canTouch()) {
+        if (!sending) { markTap(); status(); }
+        return Promise.resolve(false);
+    }
     let resolve;
     const done = new Promise(finish => { resolve = finish; });
     const tap = ["click","doubleClick","longClick"].includes(input.kind) ? {x:input.x, y:input.y} : undefined;
-    sending = { done, resolve, tap, geometry:frame.geometry };
+    const id=pendingGesture?.gestureId ?? ++gestureId;
+    sending = { done, resolve, tap, geometry:frame.geometry, gestureId:id, kind:input.kind,
+        sample:state.recording && state.draftFormat==="controls" && input.kind==="click" && bodySample(screenCanvas),
+        base:pendingGesture?.base ?? state.steps ?? 0,
+        stage:state.draftFormat==="controls" && input.kind==="click" ? "pending" : "" };
+    pendingGesture=undefined;
+    recorded = false;
     if (state.recording) markTap(frame,tap);
-    feedback(state.text.liveSending);
+    feedback(state.recording ? "" : state.text.liveSending);
     status();
-    postLive({ type: "gesture", epoch: frame.epoch, geometry: frame.geometry, imageId:imageId??frame.imageId, input, anchor });
+    postLive({ type: "gesture", gestureId:id, epoch: frame.epoch, geometry: frame.geometry, imageId:imageId??frame.imageId,
+        ...(afterGesture && {afterGesture}),input, anchor });
     return done;
 }
 
 const gestures = installLiveGestures(screenCanvas, { canTouch, point, getFrame: () => frame, send,
+    recording:()=>state.recording,
     onPress:at=>{if(state.recording) markTap(frame,at);},
-    onRelease:()=>{if(!sending) markTap();} });
+    onRelease:cancelled=>{
+        if (!sending) markTap();
+        if (cancelled) {
+            pendingGesture=undefined;
+            if (state.recording) status();
+        }
+    },
+    onPending:(input,imageId)=>{
+        if (!state.recording) return;
+        const lookup=input?.kind==="click" && state.draftFormat==="controls";
+        pendingGesture={kind:input?.kind,base:state.steps??0,gestureId:++gestureId,stage:lookup?"pending":""};
+        if (input?.kind === "click") markTap(frame,input);
+        feedback();
+        status();
+        if (lookup && state.draftLocation==="preview" && frame && imageId===frame.imageId)
+            postLive({type:"prepareTap",gestureId,epoch:frame.epoch,geometry:frame.geometry,imageId,input});
+    } });
 
 // A tap may be waiting for its second click. Finish it before menu actions
 // or the boundary of a recording.
-async function afterGestures(action) {
+async function afterGestures(action, deviceInput = false) {
+    if (deviceInput && state.recording && (gestures.pending || sending)) return false;
     const {epoch,picking} = state;
-    await (sending?.done || gestures.flush());
+    const sent = await (sending?.done || gestures.flush());
+    if (deviceInput && sent === false) return false;
     if (state.epoch === epoch && state.picking === picking) return action();
 }
 
-byId("back").addEventListener("click", () => void afterGestures(() => send({ kind: "back" })));
-byId("home").addEventListener("click", () => void afterGestures(() => send({ kind: "home" })));
+byId("back").addEventListener("click", () => void afterGestures(() => send({ kind: "back" }),true));
+byId("home").addEventListener("click", () => void afterGestures(() => send({ kind: "home" }),true));
 byId("recents").addEventListener("click", () => {
     void afterGestures(() => {
         if (!canTouch()) return;
         const x = Math.floor(frame.width / 2);
         const y = frame.height - 2;
         return send({ kind: "recents", x, y, toX: x, toY: Math.floor(frame.height * 0.62) });
-    });
+    },true);
 });
 keyboard.addEventListener("click", () => setKeyboardOpen(textForm.hidden, true));
 textField.addEventListener("input", updateKeyboard);
@@ -350,7 +539,7 @@ textForm.addEventListener("submit", async event => {
     event.preventDefault();
     if (!textField.value) return;
     const text = textField.value;
-    const sent = await afterGestures(() => send({ kind: "typeText", text }));
+    const sent = await afterGestures(() => send({ kind: "typeText", text }),true);
     if (sent && textField.value === text) {
         textField.value = "";
         updateKeyboard();
@@ -393,6 +582,9 @@ byId("restore-coordinate-prompts").addEventListener("click", () => void afterGes
     status();
     vscode.postMessage({ type:"restoreCoordinatePrompts" });
 }));
+recordSource.addEventListener("change",()=>{
+    if (!state.recording && !recordSource.disabled) postLive({type:"setRecordSource",source:recordSource.value});
+});
 byId("record").addEventListener("click", () => void afterGestures(() => {
     if (state.recording) {
         postLive({ type: "stopRecord" });

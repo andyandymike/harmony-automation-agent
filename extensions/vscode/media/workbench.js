@@ -1,6 +1,6 @@
 import { vscode } from "./bridge.js";
 import { pytestWorkflow } from "./pytestCase.js";
-import { recordingWorkspace, deviceConnection } from "./recordingWorkspace.js";
+import { recordingWorkspace, recordingSections, populateRecordingControls, syncRecordingInputs, deviceConnection } from "./recordingWorkspace.js";
 import { stationActivity, replacementTarget } from "./stationActivity.js";
 import { copilotModelButton, resultModelMarkup } from "./copilotModel.js";
 import { recordedStepPreview } from "./stepPreview.js";
@@ -330,7 +330,8 @@ function stepInfo(step) {
 }
 
 function recordingPlaceholder(draft) {
-    const firstStep = draft.location === "auto" ? word("No steps recorded yet","尚未录制步骤") :
+    const firstStep = draft.location === "auto" ? word("Your first action in the preview or on the phone will appear here.",
+        "在预览或真机上的第一次操作会显示在这里。") :
         draft.location === "phone" ? t.firstFinger :
         draft.stepFormat === "controls" ? t.firstControl : t.firstScreen;
     return `<p class="list-placeholder">${h(firstStep)}</p>`;
@@ -375,7 +376,7 @@ function recordableControls() {
 
 function recordingDimensions(draft) {
     if (draft.originAI || draft.location==="ai") return h(t.stationTask + " · " + t.recordFormatControls);
-    const location = ({phone:t.recordLocationPhone,preview:t.recordLocationPreview,auto:t.recordWaiting})[draft.location];
+    const location = ({phone:t.recordLocationPhone,preview:t.recordLocationPreview,auto:t.recordAutoSource})[draft.location];
     let format = draft.stepFormat === "controls" ? t.recordFormatControls : t.recordFormatCoordinates;
     if (!model.recording && draft.steps.length) {
         const coordinates = draft.steps.filter(step => step.command === "deviceGesture").length;
@@ -393,11 +394,8 @@ function syncRecordingLog(previous,move) {
 
 function recordingStage() {
     const draft = model.draft;
-    const previewControls = !draft.uncertain && draft.location === "preview" && draft.stepFormat === "controls";
     const n = draft.steps.length;
-    const count = t.counter.replace("{n}", n);
     const last = draft.steps.at(-1);
-    const logHeading = last ? "h2" : "h1";
     const info = last && stepInfo(last);
     const target = last?.input?.target;
     const facts = [];
@@ -415,16 +413,7 @@ function recordingStage() {
                 "可继续操作真机，结束录制后再确认如何记录这一步。")}</p>`:""}
             ${facts.length ? `<details id="rec-step-info"><summary>${word("Step details","步骤详情")}</summary>
                 <dl class="rec-facts">${facts.map(([label,value])=>`<div><dt>${h(label)}</dt><dd><code>${h(value)}</code></dd></div>`).join("")}</dl></details>` : ""}</section>` : ""}
-        <div class="${previewControls ? 'record-layout' : 'gesture-layout'}">
-        ${previewControls ? `<section class="control-section"><div class="section-header"><h2>${t.controls}</h2>
-            <div class="toolbar">${previewHidden ? button(t.phoneBack, "action", { off: !model.page, attrs: {"data-command":"back"} }) : ""}
-            ${button(model.page ? t.refreshPage : t.checkDevice, "observe")}</div></div>
-            ${model.page ? `<input type="search" id="control-filter" value="${h(selection.filter)}" aria-label="${t.searchControls}" placeholder="${t.searchControls}">
-                <div id="record-controls">${recordableControls()}</div>` : ""}</section>` : ""}
-        <section class="log-section" aria-label="${h(count)}"><div class="rec-log-head"><${logHeading} id="live-log-heading">${word("Action log","操作记录")}</${logHeading}><small>${h(count)}</small></div>
-            <div id="live-log-pages"></div>
-            <div id="live-step-log" role="region" aria-labelledby="live-log-heading" tabindex="0">${n ? "" : recordingPlaceholder(draft)}</div>
-            ${draft.location === "phone" ? `<small class="native-note">${t.scopedPhone}</small>` : ""}</section></div></div>`;
+        ${recordingSections(model,t,{word,button,previewHidden,filter:selection.filter,placeholder:recordingPlaceholder(draft)})}</div>`;
 }
 
 function defaultRecordingName(draft) {
@@ -1070,6 +1059,10 @@ function render() {
         contentSignature = html;
         contentContext = context;
         previousDisclosures = restoreDisclosures(root,previousDisclosures,context,libraryContext);
+        if (surface==="recording") {
+            syncRecordingInputs(undefined,t);
+            populateRecordingControls(document.getElementById("rec-control-panel"),recordableControls);
+        }
         exitHiddenListSelection(root);
         if (previous === surface) {
             if (sameCase) toolContent.scrollTop = contentTop;
@@ -1278,7 +1271,7 @@ function focusCaseWork(path, block="center") {
 
 function handleClick(event) {
     const control = event.target.closest("button");
-    if (!control || control.disabled) return;
+    if (!control || control.matches(":disabled")) return;
     if (control.dataset.rec) {
         if (!model.draft || model.busy || model.recording) return;
         const message=reviewMessage(model.draft,control.dataset);
@@ -1698,6 +1691,8 @@ header.addEventListener("keydown", event => {
 });
 
 root.addEventListener("toggle", event => {
+    if (event.target.id==="rec-control-panel" && event.target.isConnected)
+        populateRecordingControls(event.target,recordableControls);
     caseEditorToggle(event.target,model,sendWorkbench,render);
     if (event.target.id==="case-original-evidence" && event.target.open && event.target.isConnected && !model.busy) {
         const run = selectedCaseRun(), index = model.failureReview?.index;

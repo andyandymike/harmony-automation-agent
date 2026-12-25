@@ -10,6 +10,50 @@ const { jpegSize } = require("../src/liveDisplay");
 // A SOF header following an APP marker, with a 1128 x 2444 frame.
 const jpeg = Buffer.from("ffd8ffe000040001ffc0000b08098c046801011100ffd9", "hex");
 
+test("a recorded tap waits for a post-action capture, even on an identical screen",async t=>{
+    const messages=[], calls=[];
+    const bench={state:{device:"phone",devices:["phone"],aiResults:{},recording:true,draft:{steps:[]}},
+        text:{recordingScreenChanged:"preview changed"},recordingControls:true,errorMessage:e=>e.message,
+        async sendLiveGesture(){bench.state.draft.steps.push({command:"press"});}};
+    const live=new LiveDevicePanel(bench,{visible:true,webview:{postMessage:m=>messages.push(m)}});
+    t.after(()=>live.stop());
+    let release;
+    const frame={data:jpeg,mime:"image/jpeg",...jpegSize(jpeg)};
+    const display={async drain(){calls.push("drain");},async close(){},async nextFrame(opts){
+        calls.push(opts);
+        if (!opts.discardBuffered) return new Promise(resolve=>{release=resolve;});
+        return frame;
+    }};
+    live.ready=true;
+    live.sync();
+    live.feed.opening=Promise.resolve(display);
+    const epoch=live.epoch;
+    await live.receive({type:"nextFrame",epoch});
+    const {geometry,imageId}=messages.at(-1);
+    calls.length=0;
+    const previous=live.receive({type:"nextFrame",epoch,drawnImage:imageId});
+    await new Promise(setImmediate);
+    const action={type:"gesture",gestureId:10,epoch,geometry,imageId,input:{kind:"click",x:5,y:5}};
+    await live.receive(action);
+    assert.equal(messages.at(-1).gestureId,10);
+    assert.equal(messages.at(-1).waitForImage,imageId+1);
+    release({...frame,data:Buffer.from("obsolete")});
+    await previous;
+    assert.deepEqual(calls.slice(1),["drain",{discardBuffered:true,single:true}]);
+    const fresh=messages.at(-1);
+    assert.equal(fresh.imageId,imageId+1);
+    assert.equal(fresh.sameScreen,true);
+    assert.deepEqual(Buffer.from(fresh.data),jpeg);
+    assert.equal(messages.filter(m=>m.type==="frame").length,2);
+    await live.receive({...action,gestureId:11});
+    assert.equal(messages.at(-1).error,"preview changed");
+    assert.equal(messages.at(-1).waitForImage,fresh.imageId+1);
+    assert.equal(bench.state.draft.steps.length,1);
+    await live.receive({type:"nextFrame",epoch,drawnImage:fresh.imageId});
+    assert.equal(messages.at(-1).imageId,fresh.imageId+1);
+    assert.deepEqual(calls.slice(-2),["drain",{discardBuffered:true,single:true}]);
+});
+
 test("frame coordinates come from JPEG dimensions and partial HDC replies are rejected", () => {
     assert.deepEqual(jpegSize(jpeg), { width: 1128, height: 2444 });
     assert.throws(() => jpegSize(jpeg.subarray(0, -1)), { code: "LIVE_CAPTURE_FAILED" });
@@ -145,6 +189,27 @@ test("a resumed preview can skip a JPEG buffered before pausing", async t => {
     assert.equal(calls.length,3);
     calls[2].complete();
     assert.deepEqual((await fresh).data,jpeg);
+    await display.close();
+});
+
+test("timing follows the capture start even when the frame is prefetched or the same JPEG is reused",async t=>{
+    const {calls,open}=mockDisplay(t);
+    const advance=mockClock(t);
+    const display=await open({prefetch:true});
+    const first=display.nextFrame();
+    advance(300);
+    calls[0].complete();
+    await first;
+    calls[1].complete();
+    await display.drain();
+    assert.equal(display.deliveredStart,1);
+    advance(150);
+    const buffered=await display.nextFrame();
+    assert.equal(display.deliveredStart,301);
+    const last=display.nextFrame();
+    calls[2].reply("HA_SAME\n");
+    assert.equal(await last,buffered);
+    assert.equal(display.deliveredStart,451);
     await display.close();
 });
 
