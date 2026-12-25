@@ -4,6 +4,7 @@ const { openLiveDisplay } = require("./liveDisplay");
 const { validateGesture } = require("./deviceRecorder");
 const { projectHdc } = require("./projectRuntime");
 const { randomUUID } = require("node:crypto");
+const path = require("node:path");
 const { confirmOutcome, frozenFrame } = require("./recordingJournal");
 
 class LiveDevicePanel {
@@ -55,10 +56,84 @@ class LiveDevicePanel {
         pending?.resolve(answer);
     }
 
+    openDisplay(feed) {
+        const closing=this.closing;
+        return feed.opening ??= (async()=>{
+            await closing;
+            if (this.feed===feed) return openLiveDisplay({
+                device:feed.device,hdcPath:projectHdc(this.workbench),prefetch:true,
+            });
+        })();
+    }
+
+    // One read can overlap loading the editor. Only a visible, validated
+    // single-device connection may start this, never extension activation.
+    prime(device) {
+        const bench=this.workbench;
+        if (this.stopped || !this.panel.visible || this.feed || bench.state.device!==device ||
+            bench.state.deviceDisconnected || bench.state.draft || !bench.projectRuntime.tools ||
+            !path.isAbsolute(projectHdc(bench)||"")) return;
+        this.retire();
+        const feed=this.feed={device,epoch:this.epoch,geometry:0};
+        feed.first=this.openDisplay(feed).then(async display=>{
+            if (!display || this.feed!==feed || !this.panel.visible) return;
+            const image=await display.nextFrame({discardBuffered:true,single:true});
+            return {image,time:Date.now()};
+        }).catch(()=>undefined);
+    }
+
+    // Take a new image after the hierarchy read. An early preview may show
+    // the previous page and must never become the element picker image.
+    async inspectorImage(device) {
+        const feed=this.feed;
+        if (!feed?.opening || feed.previewEpoch!==feed.epoch || !this.panel.visible || feed.device!==device || this.error) return;
+        const epoch=feed.epoch;
+        const current=()=>this.feed===feed && this.panel.visible && feed.epoch===epoch &&
+            this.workbench.connectionPhase==="snapshot" && !this.workbench.state.deviceDisconnected;
+        return this.withDeviceOperation(async()=>{
+            if (!current()) return;
+            const display=await feed.opening;
+            if (!current() || !display) return;
+            const frame=await display.nextFrame({discardBuffered:true,single:true});
+            if (!current() || frame.mime!=="image/jpeg" || !frame.data?.length ||
+                (feed.geometry && (feed.width!==frame.width || feed.height!==frame.height))) return;
+            if (!this.latestScreen?.equals(frame.data)) {
+                this.latestScreen=frame.data;
+                this.screenRevision=Symbol();
+                feed.changedAt=(feed.imageId||0)+1;
+            }
+            return frame;
+        });
+    }
+
+    stopRetry() {
+        clearTimeout(this.retryTimer);
+        this.retryTimer=undefined;
+    }
+
+    retryDisplay(device) {
+        this.stopRetry();
+        const wait=[1000,2500,5000][this.retryCount||0];
+        if (!wait) return;
+        this.retryCount=(this.retryCount||0)+1;
+        this.retryTimer=setTimeout(()=>{
+            this.retryTimer=undefined;
+            const b=this.workbench,s=b.state;
+            if (!this.error || this.stopped || !this.panel.visible || s.device!==device || !s.devices.includes(device) ||
+                s.deviceDisconnected || s.draft || s.busy || s.deviceLookupError || b.networks.activeCapture) return;
+            this.error=undefined;
+            this.sync();
+            void b.ensureInspector();
+        },wait);
+        this.retryTimer.unref?.();
+    }
+
     sync() {
         if (!this.ready || this.stopped) return;
         const { state, text, language } = this.workbench;
         if (this.device !== state.device) {
+            this.stopRetry();
+            this.retryCount=0;
             this.device = state.device;
             this.error = undefined;
         }
@@ -68,22 +143,26 @@ class LiveDevicePanel {
         const caseExploration = state.tool==="exploration" && state.caseComposition?.mode==="explore";
         const casePicking = available && state.tool==="recordings" && caseTargets?.picture?.device===this.device;
         const review=state.tool==="recordings" && state.draft?.review;
-        const picking = Boolean(review || casePicking || (available && state.tool==="inspect" && state.elements?.picking===true));
+        const connectionPhase=this.workbench.connectionPhase;
+        const loading=connectionPhase==="controls" || connectionPhase==="snapshot";
+        const picking = Boolean(review || casePicking || (!loading && available && state.tool==="inspect" && state.elements?.picking===true));
         if (this.decision && (!this.panel.visible || !available || this.error || picking || !state.recording))
             this.cancelDecision();
         const wanted = this.panel.visible && !this.error && available ? this.device : undefined;
         if (this.feed?.device !== wanted) {
             this.retire();
             if (wanted) this.feed = { device: wanted, epoch: this.epoch, geometry: 0 };
-        } else if (this.feed && this.picking !== picking) {
+        } else if (this.feed && (Boolean(this.picking) !== picking || (this.loading && !loading))) {
             // Keep the reader, but invalidate gestures and frames from the previous mode.
             this.feed.epoch = ++this.epoch;
             this.feed.geometry = 0;
+            this.feed.first = undefined;
             this.requestedFrame = undefined;
         }
         this.picking = picking;
+        this.loading = loading;
         void this.panel.webview.postMessage({
-            type: "state", epoch: this.epoch, streaming: Boolean(this.feed && !picking),
+            type: "state", epoch: this.epoch, streaming: Boolean(this.feed && !picking), connectionPhase,
             disconnected: Boolean(state.deviceDisconnected), error: this.error,
             discovering: state.discoveringDevices, lookupError: state.deviceLookupError,
             runtimeError: state.runtimeError || this.workbench.projectRuntime?.current?.error,
@@ -116,6 +195,7 @@ class LiveDevicePanel {
     }
 
     retire() {
+        this.stopRetry();
         this.cancelDecision();
         const feed = this.feed;
         this.feed = undefined;
@@ -278,10 +358,12 @@ class LiveDevicePanel {
 
     frame(feed, drawnImage) {
         if (this.feed !== feed || this.picking) return;
+        if (this.loading && feed.geometry) return;
         if (this.holdFrames || (feed.reading && feed.readingEpoch !== feed.epoch)) {
             this.requestedFrame = feed;
         } else if (!feed.reading) {
             feed.readingEpoch = feed.epoch;
+            if (this.loading) feed.previewEpoch=feed.epoch;
             feed.reading = this.readFrame(feed, feed.epoch, drawnImage).finally(() => {
                 feed.reading = undefined;
                 this.flushFrameRequest();
@@ -293,25 +375,21 @@ class LiveDevicePanel {
     async readFrame(feed, epoch, drawnImage) {
         const current = () => this.feed === feed && feed.epoch === epoch && !this.picking;
         try {
-            if (!feed.opening) {
-                const closing = this.closing;
-                feed.opening = (async () => {
-                    await closing;
-                    if (this.feed === feed) return openLiveDisplay({
-                        device: feed.device, hdcPath: projectHdc(this.workbench), prefetch: true,
-                    });
-                })();
-            }
-            const display = await feed.opening;
+            const display = await this.openDisplay(feed);
             if (!current()) return;
             const fresh = !feed.geometry;
+            const first=feed.first;
+            feed.first=undefined;
+            const early=first && await first;
             if (fresh) await display.drain();
             if (!current()) return;
-            const { data, mime, width, height } = await display.nextFrame({ discardBuffered: fresh });
+            const {data,mime,width,height} = fresh && early && Date.now()-early.time<1000 ? early.image :
+                await display.nextFrame({discardBuffered:fresh,single:this.loading});
             if (!current()) return;
             // Fresh frames are still required for touch. Compare their content so
             // an unchanged live screen can keep its paired inspector snapshot.
             const identical = this.latestScreen?.equals(data);
+            this.retryCount=0;
             feed.samples=(feed.samples||0)+1;
             if (!identical) {
                 this.latestScreen = data;
@@ -337,12 +415,13 @@ class LiveDevicePanel {
             if (!current()) return;
             this.error = this.workbench.errorMessage(error);
             this.sync();
+            this.workbench.checkLostPhone?.(feed.device);
         }
     }
 
     async gesture(message) {
         const feed = this.feed;
-        const current = () => Boolean(feed?.geometry && this.feed === feed && this.panel.visible && !this.picking &&
+        const current = () => Boolean(feed?.geometry && this.feed === feed && this.panel.visible && !this.picking && !this.loading &&
             feed.epoch === message.epoch && feed.geometry === message.geometry);
         let error = this.workbench.text.liveChanged;
         if (this.input) {

@@ -1,5 +1,12 @@
 # Harmony Agent for VS Code changelog
 
+## 0.20.46
+
+- Start device discovery while the workbench opens. Use HDC directly with the bundled runtime when possible and keep custom CLIs and project runtimes in control of their own devices.
+- Reuse verified Python installations across launches. Device discovery can begin while detected paths are being saved.
+- Show progress as tools, devices, the preview and elements load. In Elements, show a read-only preview first, then enable selection on a fresh image captured after reading the controls.
+- Retry device discovery while the workbench is visible and waiting for a phone. Respect a manual disconnect, an active recording and the device picker when several phones are connected.
+
 ## 0.20.45
 
 - Keep recording in Elements mode. Approve a missed preview tap inline, cancel it, or allow positions for the rest of this recording. Unmatched physical touches stay in order for review without replaying them.

@@ -18,7 +18,7 @@ The installed runtime has no third-party Python dependencies. Node, Hvigor, the 
 
 ## Install the VS Code workbench
 
-In desktop VS Code 1.101 or later, select **Extensions → Install from VSIX…** and choose `harmony-agent-workbench-0.20.45.vsix`. Open a trusted workspace and select **Harmony Agent** in the Activity Bar. For device access, install local Python 3.10+ and official HDC from the DevEco SDK or HarmonyOS Command Line Tools.
+In desktop VS Code 1.101 or later, select **Extensions → Install from VSIX…** and choose `harmony-agent-workbench-0.20.46.vsix`. Open a trusted workspace and select **Harmony Agent** in the Activity Bar. For device access, install local Python 3.10+ and official HDC from the DevEco SDK or HarmonyOS Command Line Tools.
 
 The workbench detects local tools, including common macOS installations outside your terminal's PATH. It fills available paths in user settings while keeping manual paths and your selected project runtime. If no external CLI is configured or found, the VSIX can run its bundled code with local Python. In this mode `harmonyAgent.cliPath` stays empty and you can skip the pip and wheel instructions below.
 

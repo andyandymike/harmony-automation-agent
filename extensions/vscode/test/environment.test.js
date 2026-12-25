@@ -68,7 +68,9 @@ test("a Finder launch with empty PATH saves HDC and Python, runs the bundled CLI
     const python = await f.file(f.root,"opt/homebrew/bin/python3");
     await f.manager.ready(false,true);
     assert.deepEqual(f.writes,[],"MCP discovery must not edit settings");
+    assert.equal(f.context.globalState.get("verifiedBundledPython"),undefined);
     await Promise.all([f.manager.ready(true,true),f.manager.ready(true,true)]);
+    assert.deepEqual(f.probes,[python],"the first interactive use reuses the MCP version check");
     assert.deepEqual(f.settings,{cliPath:"",hdcPath:f.hdc,mcpPythonPath:python});
     assert.equal(f.writes.length,2);
     const runtime = f.manager.configuration;
@@ -82,6 +84,101 @@ test("a Finder launch with empty PATH saves HDC and Python, runs the bundled CLI
     await f.manager.ready(true,true);
     assert.equal(f.manager.configuration.python,python);
     assert.equal(f.writes.length,2);
+    assert.deepEqual(f.probes,[python],"reopening uses the verified interpreter when the file is unchanged");
+});
+
+test("a changed interpreter and a manual rescan each require a fresh successful probe",async t=>{
+    const f=await fixture(t);
+    stageRuntime(f.context.extensionPath);
+    const python=await f.file(f.root,"opt/homebrew/bin/python3");
+    await f.manager.ready(true,true);
+    await fs.appendFile(python," replacement");
+    await f.manager.ready(true,true);
+    assert.deepEqual(f.probes,[python,python]);
+    await f.manager.ready(true,true,true);
+    assert.equal(f.probes.length,3);
+    f.options.run=async command=>{f.probes.push(command);return {stdout:"3.8\n"};};
+    await f.manager.ready(true,true,true);
+    assert.equal(f.manager.configuration,undefined);
+    f.create();
+    await f.manager.ready(true,true);
+    assert.equal(f.manager.configuration,undefined);
+    assert.equal(f.probes.length,5,"an unsuccessful forced check cannot leave a valid cache");
+});
+
+test("opening the workbench after MCP still offers a local CLI instead of silently changing the runtime",async t=>{
+    const f=await fixture(t);
+    stageRuntime(f.context.extensionPath);
+    const python=await f.file(f.root,"opt/homebrew/bin/python3");
+    const folder=path.join(f.root,"App");
+    const cli=await f.file(folder,".venv/bin/harmony-agent");
+    f.api.workspace.workspaceFolders=[{name:"App",uri:{scheme:"file",fsPath:folder}}];
+    f.options.env.PATH=path.dirname(cli);
+    await f.manager.ready(false,true);
+    assert.equal(f.asked,undefined);
+    assert.equal(f.manager.configuration.python,python);
+    f.accept=true;
+    await f.manager.ready(true,true);
+    assert.equal(f.asked,1);
+    assert.equal(f.bench.agent.executable,cli);
+    assert.equal(f.manager.configuration,undefined);
+    assert.deepEqual(f.writes,[["hdcPath",f.hdc]]);
+});
+
+test("device enumeration can start before slow settings writes, and a concurrent manual edit wins",async t=>{
+    const f=await fixture(t);
+    stageRuntime(f.context.extensionPath);
+    const python=await f.file(f.root,"opt/homebrew/bin/python3");
+    const other=await f.file(f.root,"Other/python3");
+    const config=f.api.workspace.getConfiguration();
+    const update=config.update;
+    let finish;
+    const blocked=new Promise(resolve=>{finish=resolve;});
+    config.update=async (...args)=>{await blocked;return update(...args);};
+    await f.manager.ready(true,true,false,{deferSave:true});
+    assert.ok(f.tools.pending);
+    assert.equal(f.manager.configuration.python,python);
+    assert.equal(projectHdc(f.bench),f.hdc);
+    assert.deepEqual(f.writes,[]);
+    const queued=f.manager.ready(true,true);
+    f.settings.mcpPythonPath=other;
+    finish();
+    await queued;
+    assert.deepEqual(f.writes,[["hdcPath",f.hdc]]);
+    assert.equal(f.manager.configuration.python,other);
+    assert.equal(f.settings.mcpPythonPath,other);
+    assert.deepEqual(f.probes,[python,other]);
+});
+
+test("a verified system interpreter is excluded if the workspace now owns it",async t=>{
+    const f=await fixture(t);
+    stageRuntime(f.context.extensionPath);
+    const python=await f.file(f.root,"opt/homebrew/bin/python3");
+    await f.manager.ready(true,true);
+    assert.equal(f.manager.configuration.python,python);
+    f.api.workspace.workspaceFolders=[{name:"App",uri:{scheme:"file",fsPath:path.dirname(python)}}];
+    await f.manager.ready(true,true);
+    assert.equal(f.manager.configuration,undefined);
+    assert.deepEqual(f.probes,[python]);
+});
+
+test("a configured interpreter pointing to a new installation is verified again",async t=>{
+    const f=await fixture(t);
+    stageRuntime(f.context.extensionPath);
+    const first=await f.file(f.root,"Python A/python3");
+    const second=await f.file(f.root,"Python B/python3");
+    const alias=path.join(f.root,"current");
+    const link=target=>fs.symlink(path.dirname(target),alias,process.platform==="win32"?"junction":"dir");
+    await link(first);
+    f.settings.mcpPythonPath=path.join(alias,"python3");
+    await f.manager.ready(true,true);
+    assert.equal(f.manager.configuration.python,first);
+    await fs.unlink(alias);
+    await link(second);
+    await f.manager.ready(false,true);
+    assert.equal(f.manager.configuration.python,second);
+    assert.deepEqual(f.probes,[first,second]);
+    assert.equal(f.settings.mcpPythonPath,path.join(alias,"python3"));
 });
 
 test("a locked profile can still use all discovered tools without saving a single path",async t=>{

@@ -4,11 +4,12 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { findHdc } = require("./hdcDiscovery");
 const { findCli, findWorkspaceCli } = require("./cliDiscovery");
-const { findPortableRuntime } = require("./portableRuntime");
+const { findPortableRuntime, pythonStamp } = require("./portableRuntime");
 const { cliInterpreter } = require("./aiIntegration");
 
 const keys = ["hdcPath", "cliPath", "mcpPythonPath"];
 const savedKey = "autoDetectedPaths";
+const probeKey = "verifiedBundledPython";
 const venvKey = "approvedWorkspaceCli";
 
 function within(folder, file) {
@@ -46,6 +47,7 @@ class Environment {
         this.paths = {};
         this.atRead = {};
         this.saved = context.globalState.get(savedKey, {});
+        this.probe = context.globalState.get(probeKey);
     }
 
     get config() { return this.vscode.workspace.getConfiguration("harmonyAgent"); }
@@ -58,32 +60,52 @@ class Environment {
         return value === this.atRead[key] && Object.hasOwn(this.paths, key) ? this.paths[key] : value;
     }
 
-    async ensure(interactive, force = false) {
+    async ensure(interactive, force = false, {deferSave = false} = {}) {
         if (!this.active()) return;
         if (this.pending) {
             await this.pending;
-            if (!this.active()) return;
-            if (this.pending) return this.ensure(interactive, force);
+            return this.ensure(interactive, force, {deferSave});
         }
+        // Device lookup can use the verified paths as soon as they're in memory.
+        // Keep the entire transaction serialized, including settings and ownership writes.
+        let available;
+        const ready = deferSave && interactive && !force && new Promise(resolve => { available = resolve; });
+        this.pending = this.refresh(interactive, force, available).finally(() => { this.pending = undefined; });
+        return ready ? Promise.race([ready, this.pending]) : this.pending;
+    }
+
+    async reusable(interactive) {
+        if (interactive && this.missing) return false;
+        const files = interactive ? new Set([...Object.values(this.paths), ...this.candidates]) : [];
+        const checks = [...files].filter(file => file && path.isAbsolute(file)).map(usable);
+        if (this.portable) {
+            const {python} = this.portable;
+            // Follow the configured symlink again. The original target may still
+            // exist even after an interpreter upgrade redirects this link.
+            const configured = this.paths.mcpPythonPath;
+            const source = configured && path.isAbsolute(configured) ? configured : python;
+            checks.push(fs.stat(source).then(file => pythonStamp(python, file) === this.probe, () => false));
+        }
+        return (await Promise.all(checks)).every(Boolean);
+    }
+
+    async refresh(interactive, force, available) {
         const roots = (this.vscode.workspace.workspaceFolders || [])
             .filter(folder => folder.uri.scheme === "file").map(folder => folder.uri.fsPath);
-        const snapshot = () => Object.fromEntries(keys.map(k => [k, this.config.get(k)]));
-        const signature = () => JSON.stringify([roots, snapshot()]);
-        if (!force && this.signature === signature()) {
-            if (!interactive) return;
-            if (this.initialized && !this.missing) {
-                const files = Object.values(this.paths).filter(file => file && path.isAbsolute(file));
-                if ((await Promise.all(files.map(usable))).every(Boolean)) return;
-            }
-        }
+        const before = Object.fromEntries(keys.map(k => [k, this.config.get(k)]));
+        const env = this.options.env || process.env;
+        const signature = paths => JSON.stringify([roots, env.HARMONY_AGENT_CLI, env.HARMONY_HDC, env.HDC_HOME, paths]);
+        const same = !force && this.signature === signature(before);
+        const reuse = same && await this.reusable(interactive);
+        if (reuse && (this.initialized || !interactive)) return;
+        if (!this.active()) return;
         if (force) this.offered = undefined;
-        this.pending = this.detect(roots, snapshot(), interactive).then(completed => {
-            if (completed && this.active()) {
-                this.signature = signature();
-                this.initialized = interactive;
-            } else this.signature = undefined;
-        }).finally(() => { this.pending = undefined; });
-        return this.pending;
+        this.signature = undefined;
+        const completed = await this.detect(roots, before, interactive, {reuse, force, available});
+        if (completed && this.active()) {
+            this.signature = signature(this.atRead);
+            this.initialized = interactive;
+        }
     }
 
     async workspaceCli(roots, interactive) {
@@ -109,13 +131,15 @@ class Environment {
         return picked.file;
     }
 
-    async detect(roots, before, interactive) {
+    async detect(roots, before, interactive, {reuse, force, available}) {
         const options = this.options;
         const env = options.env || process.env;
         const folders = [...roots, ...await Promise.all(roots.map(dir => fs.realpath(dir).catch(() => dir)))];
         const owned = key => Boolean(before[key]) && this.saved[key] === before[key];
         const replace = async key => !before[key] || owned(key) && !await usable(before[key]);
-        const [hdc, cli] = await Promise.all([
+        // A background MCP request may already have located the system tools.
+        // Still run the interactive workspace selection and ownership checks.
+        const [hdc, cli] = reuse ? this.candidates : await Promise.all([
             replace("hdcPath").then(auto => auto ? findHdc(options) : before.hdcPath),
             replace("cliPath").then(auto => auto ? findCli(options) : before.cliPath),
         ]);
@@ -133,12 +157,16 @@ class Environment {
         const local = await inWorkspace(paths.cliPath, folders);
         const infer = await replace("mcpPythonPath") || (owned("mcpPythonPath") && this.saved.cliPath !== paths.cliPath);
         paths.mcpPythonPath = infer ? (paths.cliPath && await cliInterpreter(paths.cliPath).catch(() => undefined)) : before.mcpPythonPath;
+        let verified;
         const portable = !paths.cliPath && !env.HARMONY_AGENT_CLI ? await findPortableRuntime({
             ...options, extensionPath: this.context.extensionPath, workspaceFolders: folders,
-            pythonPath: paths.mcpPythonPath
+            pythonPath: paths.mcpPythonPath || (reuse ? this.portable?.python : undefined),
+            previousProbe: force ? undefined : this.probe, onVerified: stamp => { verified = stamp; },
         }) : undefined;
         if (portable && !paths.mcpPythonPath) paths.mcpPythonPath = portable.python;
         if (!this.active() || keys.some(key => this.config.get(key) !== before[key])) return;
+        this.candidates = [hdc, cli];
+        if (verified || force) this.probe = verified;
         this.paths = paths;
         this.atRead = { ...before };
         this.portable = portable;
@@ -146,9 +174,10 @@ class Environment {
         this.missing = !paths.hdcPath || !(paths.cliPath || portable);
         this.unsaved = [];
         if (!interactive) return true;
+        available?.();
         const saved = { ...this.saved };
         for (const key of keys) {
-            if (!this.active()) return;
+            if (!this.active()) break;
             const value = paths[key];
             if (!owned(key)) delete saved[key];
             if ((before[key] && !owned(key)) || value === before[key]) continue;
@@ -166,6 +195,8 @@ class Environment {
             this.saved = saved;
             await this.context.globalState.update(savedKey, saved).catch(() => {});
         }
+        if ((verified || force) && this.context.globalState.get(probeKey) !== verified)
+            await this.context.globalState.update(probeKey, verified).catch(() => {});
         return true;
     }
 

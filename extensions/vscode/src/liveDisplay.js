@@ -83,7 +83,7 @@ function frameReader(capture, prefetch) {
     }
 
     function schedule() {
-        if (closed || !waiting || timer || jobs.size >= capacity) return;
+        if (closed || !waiting || timer || jobs.size >= (waiting.single ? 1 : capacity)) return;
         const wait = jobs.size ? captureStaggerMs - (performance.now() - lastStart) : 0;
         if (wait > 0) {
             timer = setTimeout(() => {
@@ -108,7 +108,7 @@ function frameReader(capture, prefetch) {
     }
 
     return {
-        nextFrame({ discardBuffered = false } = {}) {
+        nextFrame({ discardBuffered = false, single = false } = {}) {
             if (closed) return Promise.reject(captureError());
             if (waiting) return waiting.promise;
             if (discardBuffered) ready = previous = undefined;
@@ -117,7 +117,7 @@ function frameReader(capture, prefetch) {
                 ready = undefined;
                 return Promise.resolve(frame);
             }
-            const promise = new Promise((resolve, reject) => { waiting = { resolve, reject }; });
+            const promise = new Promise((resolve, reject) => { waiting = { resolve, reject, single }; });
             waiting.promise = promise;
             schedule();
             return promise;

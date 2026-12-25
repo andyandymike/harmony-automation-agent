@@ -1,6 +1,7 @@
 import {vscode} from "./bridge.js";
 import {showItemMenu} from "./ui/itemActions.js";
 import {ListSelection} from "./ui/listSelection.js";
+import {preparingElements} from "./recordingWorkspace.js";
 import "./elementsLocator.js";
 import "./pressTarget.js";
 
@@ -192,12 +193,14 @@ export function updateElements(next,lang,t) {
     $("case-pick-exit").disabled=Boolean(next.busy);
     $("element-view-modes").hidden=!inspect;
     $("element-view-modes").setAttribute("aria-label",t.stationModeGroup);
-    pick.disabled=operate.disabled=Boolean(next.busy || !inspect);
+    const preparing=preparingElements(next);
+    pick.disabled=operate.disabled=Boolean(next.busy || !inspect || preparing);
     pick.querySelector("span").textContent=w("pick");
     operate.querySelector("span").textContent=w("operate");
     pick.setAttribute("aria-pressed",String(picking));
     operate.setAttribute("aria-pressed",String(!picking));
-    const shown = picking || Boolean(casePick);
+    // Keep the read-only live preview visible until the matching snapshot is ready.
+    const shown = (picking && !preparing) || Boolean(casePick);
     const layer=$("element-picker");layer.hidden=!shown;
     const pic=casePick?.picture || next.elements?.picture;
     const valid=shown && pic?.src && (casePick || pic.frameId===next.page?.frameId);

@@ -42,7 +42,8 @@ async function webview(t,state) {
     const get=id=>{
         if (!fields.has(id)) fields.set(id,{
             id,dataset:{},value:"",focus(){document.activeElement=this;listeners.focusin();},
-            querySelector:()=>({}),setAttribute(){},removeAttribute(){},getContext:()=>({clearRect(){}}),addEventListener(){},
+            querySelector:()=>({}),setAttribute(){},getAttribute(key){return this[key];},removeAttribute(key){delete this[key];},
+            getContext:()=>({clearRect(){}}),addEventListener(){},
         });
         return fields.get(id);
     };
@@ -62,6 +63,25 @@ async function webview(t,state) {
     const click=el=>ui.elementClick({dataset:{el,property:"visible"}});
     return {ui,update,get,tick,click,change};
 }
+
+test("the element picker waits for a matching screen without covering the initial preview",async t=>{
+    const state=fixture();
+    state.elements.picking=true;
+    state.elements.picture={src:"preview.jpg",frameId:state.page.frameId};
+    const {update,get}=await webview(t,state);
+    for (const connectionPhase of ["controls","snapshot"]) {
+        update({...state,connectionPhase});
+        assert.equal(get("element-picker").hidden,true);
+        assert.equal(get("element-photo").hidden,true);
+        assert.ok(get("element-pick-mode").disabled && get("element-operate-mode").disabled);
+    }
+    update(state);
+    assert.equal(get("element-picker").hidden,false);
+    assert.equal(get("element-photo").src,"preview.jpg");
+    assert.equal(get("element-photo").hidden,false);
+    assert.equal(get("element-operate-mode").disabled,false);
+    assert.deepEqual(posted,[]);
+});
 
 test("the selected control and locator match name their own actions and switching keeps the locator",async t=>{
     const state=fixture(), {ui,get,click,change}=await webview(t,state);

@@ -1,7 +1,7 @@
 import { vscode } from "./bridge.js";
 import { updateWorkspaceRail } from "./workspaceRail.js";
 import { installLiveGestures } from "./liveGestures.js";
-import { deviceConnection } from "./recordingWorkspace.js";
+import { deviceConnection, preparingElements } from "./recordingWorkspace.js";
 import { decisionView, recordedFrame, markTap } from "./recordingDecision.js";
 
 const byId = id => document.getElementById(id);
@@ -26,7 +26,7 @@ let lastTap;
 
 function canTouch() {
     return frame?.epoch === state?.epoch && state?.streaming && !state.disconnected && !state.error &&
-        !state.picking && !state.uncertain && !state.decision && !state.busy && !sending && !changingMode &&
+        !state.picking && !preparingElements(state) && !state.uncertain && !state.decision && !state.busy && !sending && !changingMode &&
         (!state.draftLocation || (state.recording && state.draftLocation !== "phone"));
 }
 
@@ -53,7 +53,7 @@ function updateKeyboard() {
 }
 
 const canOfferRecording = () => state?.tool==="recordings" && state.connected && !state.disconnected &&
-    !state.error && !state.caseEditing && !state.draftLocation && !state.recording;
+    !state.error && !state.caseEditing && !state.draftLocation && !state.recording && !preparingElements(state);
 const connectionAction = () => state.disconnected || state.error ? "reconnect" : "disconnect";
 
 function updateEmpty(connectionState) {
@@ -82,15 +82,20 @@ function status() {
     const status = byId("status");
     const recordingHere = state.recording && state.draftLocation !== "phone";
     const recordingControls = recordingHere && state.draftFormat === "controls";
-    const waiting = frame ? t.liveRefreshing : t.liveConnecting;
+    const waiting = frame ? t.liveRefreshing : t.stationFirstFrame;
     const device = deviceConnection(state,t);
-    status.textContent = state.review ? t.recordOffline : state.uncertain ? t.recordPaused :
-        state.picking ? t.stationFrozenScreen : device.kind!=="connected" ? device.status :
+    const preparing = preparingElements(state);
+    const loading = !state.picking && (device.kind==="checking" || device.kind==="connected" &&
+        (preparing || state.streaming && frame?.epoch!==state.epoch));
+    const label = state.review ? t.recordOffline : state.uncertain ? t.recordPaused :
+        state.picking ? t.stationFrozenScreen : device.kind!=="connected" || preparing ? device.status :
         sending && state.recording && !state.decision ? t.recordPendingAction :
         frame?.epoch !== state.epoch ? waiting :
         state.recording && state.draftLocation === "phone" ? t.recordPhoneActive :
         !canTouch() && !sending ? t.liveViewOnly : t.liveOn;
-    status.dataset.live = String(Boolean(frame && frame.epoch === state.epoch && state.streaming && !state.picking));
+    if (status.textContent!==label) status.textContent = label;
+    status.dataset.loading = String(Boolean(loading));
+    status.dataset.live = String(Boolean(frame && frame.epoch === state.epoch && state.streaming && !state.picking && !preparing));
     updateEmpty(device);
     screenCanvas.hidden = !frame || state.picking;
     screenCanvas.dataset.touch = String(Boolean(canTouch()));
@@ -100,13 +105,13 @@ function status() {
         button.title = button.id === "recents" ? t.stationRecentsHelp : "";
     }
     keyboard.disabled = disabled && textForm.hidden;
-    byId("phone-controls").hidden = !state.connected || state.disconnected || state.picking || Boolean(state.error);
+    byId("phone-controls").hidden = !state.connected || state.disconnected || state.picking || preparing || Boolean(state.error);
     updateKeyboard();
     byId("phone-text-help").textContent = recordingControls ? t.stationControlTextHelp :
         recordingHere ? t.stationRecordedTextHelp : t.stationPhoneTextHelp;
     const record = byId("record");
     record.hidden = !(state.recording || canOfferRecording());
-    record.disabled = Boolean(changingMode || state.busy || state.uncertain || (!state.recording && !state.connected));
+    record.disabled = Boolean(changingMode || state.busy || state.uncertain || preparing || (!state.recording && !state.connected));
     recordSource.hidden = record.hidden || state.recording || Boolean(state.casePicking);
     recordSource.disabled = record.disabled || Boolean(sending);
     byId("recording-mode").hidden = record.hidden || Boolean(state.casePicking);
@@ -127,7 +132,7 @@ function status() {
     byId("restore-coordinate-prompts").disabled = modeButtons.controls.disabled;
     byId("preview-actions").hidden = Boolean(state.casePicking || state.review);
     const reconnect = connectionAction()==="reconnect";
-    connection.disabled = !state.connected || state.busy || ((state.recording || state.captureActive) && !reconnect);
+    connection.disabled = !state.connected || state.busy || preparing || ((state.recording || state.captureActive) && !reconnect);
     connection.title = state.captureActive && !reconnect ? t.stationCaptureLock : "";
     buttonText(connection.id, reconnect ? t.liveReconnect : t.liveDisconnect);
     byId("live-preview").dataset.connected = String(state.connected);
@@ -173,7 +178,7 @@ function request() {
 
 function update(message) {
     const epochChanged = state?.epoch !== message.epoch;
-    const screenChanged = epochChanged || state?.picking !== message.picking ||
+    const screenChanged = epochChanged || state?.picking !== message.picking || preparingElements(state)!==preparingElements(message) ||
         state?.disconnected !== message.disconnected || state?.recording !== message.recording || state?.draftLocation !== message.draftLocation ||
         state?.draftFormat !== message.draftFormat;
     if (!message.connected || message.disconnected || message.error) frame = undefined;
@@ -220,8 +225,8 @@ function update(message) {
     textField.setAttribute("aria-label", t.stationPhoneText);
     sendText.textContent = t.stationSendPhoneText;
     screenCanvas.setAttribute("aria-label", t.liveScreenAlt);
-    screenCanvas.title = t.liveGestureHint;
-    updateWorkspaceRail(state);
+    screenCanvas.title = preparingElements(state) ? t.stationKeepScreen : t.liveGestureHint;
+    updateWorkspaceRail(preparingElements(state) ? {...state,busy:true} : state);
     setPreviewExpanded(!switchedDevice && byId("live-preview").dataset.expanded === "true");
     status();
     if (message.focusPreview) byId("live-title").focus();

@@ -8,11 +8,15 @@
 
 ## 安装
 
-`0.20.45` 版 VSIX 已内置 Harmony Agent 运行时。只使用工作台时，无需另装 CLI、下载 wheel 或执行 pip 安装。
+`0.20.46` 版 VSIX 已内置 Harmony Agent 运行时。只使用工作台时，无需另装 CLI、下载 wheel 或执行 pip 安装。
 
 1. 在连接手机的电脑上安装桌面版 VS Code 1.101 或更新版本，以及 Python 3.10+。操作设备还需要 DevEco SDK 或 HarmonyOS 命令行工具提供的官方 HDC。
-2. 在 VS Code 里选择 **扩展 → 从 VSIX 安装…**，打开 `harmony-agent-workbench-0.20.45.vsix`。
+2. 在 VS Code 里选择 **扩展 → 从 VSIX 安装…**，打开 `harmony-agent-workbench-0.20.46.vsix`。
 3. 打开受信任的工作区，点击活动栏的 **Harmony Agent**。工作台会自动查找本机工具。Mac 上可以直接从访达启动 VS Code。即使 PATH 里没有相关命令，插件也会检查 DevEco Studio、Homebrew 和 Python 的常见安装位置。
+
+工作台打开时会自动查找手机。如果手机刚接入，请解锁并确认调试授权。未发现设备时，保持工作台可见即可自动重试。连接多台手机时请手动选择，主动断开后需点 **重新连接**。
+
+首次打开 **元素** 时，先显示只读画面。请停留在当前页面，等“正在对齐画面和元素”结束后再点选控件。
 
 ### 查看或更改检测到的路径
 
@@ -39,7 +43,7 @@
 ```sh
 cd extensions/vscode
 npm run package
-code --install-extension ./harmony-agent-workbench-0.20.45.vsix
+code --install-extension ./harmony-agent-workbench-0.20.46.vsix
 ```
 
 如果终端找不到 `code` 命令，可从扩展菜单安装生成的 VSIX。需要在终端单独使用 CLI 时，参阅[命令行安装说明](https://github.com/andyandymike/harmony-automation-agent/blob/main/docs/installation.md)。

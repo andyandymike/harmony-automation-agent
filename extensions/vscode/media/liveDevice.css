@@ -126,6 +126,13 @@ body.vscode-light #live-device {
 #live-device #status { display: inline-flex; align-items: center; gap: 7px; color: var(--monitor-muted); font-size: 12px; }
 #live-device #status::before { content: ""; width: 6px; height: 6px; border: 1px solid currentColor; border-radius: 50%; }
 #live-device #status[data-live="true"]::before { background: var(--monitor-lamp,#afe3b7); border-color: var(--monitor-lamp,#afe3b7); }
+#live-device #status[data-loading="true"]::before {
+    width: 8px; height: 8px; flex: none; border: 2px solid var(--monitor-line); border-top-color: var(--monitor-ink);
+}
+@media (prefers-reduced-motion: no-preference) {
+    #live-device #status[data-loading="true"]::before { animation: phone-loading .9s linear infinite; }
+    @keyframes phone-loading { to { transform: rotate(1turn); } }
+}
 #live-device #stage {
     position: relative; display: grid; place-items: center; min-width: 0; padding: var(--preview-inset);
     background: var(--monitor-bg); border-block: 1px solid var(--monitor-line);

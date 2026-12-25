@@ -1,6 +1,8 @@
 "use strict";
 
 const { randomUUID } = require("node:crypto");
+const fs = require("node:fs/promises");
+const path = require("node:path");
 const { isDeepStrictEqual } = require("node:util");
 const { pageView } = require("./model");
 const { parseLocator, selectNodes, watchFor } = require("../media/elementsLocator");
@@ -23,8 +25,37 @@ class ElementsController {
     }
 
     invalidateSnapshot() {
+        this.clearPreview();
         this.view.copied = this.view.copiedSelection = undefined;
         this.lastPage = this.snapshot = this.view.picture = undefined;
+    }
+
+    clearPreview() {
+        const file=this.preview;
+        if (!file) return;
+        this.preview=undefined;
+        this.lastPage=this.snapshot=this.view.picture=undefined;
+        return fs.unlink(file).catch(()=>{});
+    }
+
+    async previewPicture(page,live) {
+        const b=this.bench;
+        const current=()=>b.livePanel===live && live.panel.visible && b.state.page===page &&
+            b.state.device===this.device && phoneReady(b.state) && b.connectionPhase==="snapshot";
+        const image=await live.inspectorImage(b.state.device);
+        if (!image || !current()) return;
+        const capturedAt=new Date().toISOString();
+        // Only the active picker needs this image. It is not case evidence.
+        await fs.mkdir(b.previewDir,{recursive:true,mode:0o700});
+        const file=path.join(b.previewDir,randomUUID()+".jpeg");
+        await fs.writeFile(file,image.data,{flag:"wx",mode:0o600});
+        const src=current() && b.image(file,b.previewDir);
+        if (!src) {
+            await fs.unlink(file).catch(()=>{});
+            return;
+        }
+        this.preview=file;
+        return {src,capturedAt,frameId:page.frameId};
     }
 
     async picture(page) {
@@ -59,8 +90,24 @@ class ElementsController {
             watch.current = result;
         }
         if (this.picking || changes.length) {
-            const screenRevision = b.livePanel?.screenRevision;
-            const picture = await this.picture(page);
+            if (this.preview) {
+                this.clearPreview();
+                this.lastPage=page;
+            }
+            let picture;
+            const live=b.livePanel;
+            if (b.connectionPhase==="controls" && this.picking && live) {
+                b.inspectorPhase="snapshot";
+                b.publish();
+                if (!changes.length) picture=await this.previewPicture(page,live).catch(()=>undefined);
+                if (b.livePanel!==live || !live.panel.visible || b.state.page!==page || b.state.tool!=="inspect" ||
+                    b.state.device!==this.device || !phoneReady(b.state)) {
+                    if (this.lastPage===page) this.invalidateSnapshot();
+                    return;
+                }
+            }
+            picture ??= await this.picture(page);
+            const screenRevision = live?.screenRevision;
             if (this.picking) {
                 view.picture = picture;
                 this.snapshot = {page, screenRevision};

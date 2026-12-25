@@ -72,8 +72,14 @@ async function* candidates(options) {
     }
 }
 
+// Reuse a successful version check only for the same interpreter on disk.
+// This never supplies a path or bypasses the workspace / executable checks.
+function pythonStamp(python, file) {
+    return JSON.stringify(["3.10+", python, file.dev, file.ino, file.size, file.mtimeMs, file.ctimeMs]);
+}
+
 async function findPortableRuntime({ extensionPath, env = process.env, platform = process.platform,
-    home = os.homedir(), workspaceFolders = [], run = execute, ...options } = {}) {
+    home = os.homedir(), workspaceFolders = [], run = execute, previousProbe, onVerified, ...options } = {}) {
     if (!extensionPath || !path.isAbsolute(extensionPath)) return;
     const src = path.join(extensionPath, "dist", "runtime");
     const cli = path.join(src, "start.py");
@@ -102,22 +108,26 @@ async function findPortableRuntime({ extensionPath, env = process.env, platform 
     }
     const tried = new Set();
     for await (const candidate of candidates({ ...options, env, platform, home })) {
+        if (tried.size >= 5) break;
         if (!path.isAbsolute(candidate) || excluded(candidate)) continue;
         try {
             const python = await fs.realpath(candidate);
             if (excluded(python) || tried.has(normalize(python))) continue;
-            if (!(await fs.stat(python)).isFile()) continue;
+            const file = await fs.stat(python);
+            if (!file.isFile()) continue;
             await fs.access(python, constants.X_OK);
             tried.add(normalize(python));
-            const { stdout } = await run(python, ["-I", "-S", "-c", "import sys; print('%d.%d' % sys.version_info[:2])"],
-                { cwd: src, timeout: 1500, maxBuffer: 4096, encoding: "utf8", windowsHide: true, shell: false });
-            const version = /^(\d+)\.(\d+)$/.exec(stdout.trim());
-            if (version && (+version[1] > 3 || (+version[1] === 3 && +version[2] >= 10))) {
-                return { python, cli, src };
+            const stamp = pythonStamp(python, file);
+            if (stamp !== previousProbe) {
+                const { stdout } = await run(python, ["-I", "-S", "-c", "import sys; print('%d.%d' % sys.version_info[:2])"],
+                    { cwd: src, timeout: 1500, maxBuffer: 4096, encoding: "utf8", windowsHide: true, shell: false });
+                const version = /^(\d+)\.(\d+)$/.exec(stdout.trim());
+                if (!version || +version[1] < 3 || (+version[1] === 3 && +version[2] < 10)) continue;
             }
+            onVerified?.(stamp);
+            return { python, cli, src };
         } catch { /* Missing, blocked or incompatible Python. Try the next installation. */ }
-        if (tried.size >= 5) break;
     }
 }
 
-module.exports = { findPortableRuntime };
+module.exports = { findPortableRuntime, pythonStamp };

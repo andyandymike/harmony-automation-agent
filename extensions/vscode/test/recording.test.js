@@ -504,6 +504,231 @@ test("read-only, failed, cancelled and other-phone tasks preserve pending assist
     assert.equal(calls.filter(item=>item==="press").length,2);
 });
 
+test("panel creation starts one device lookup before either webview is ready",async t=>{
+    const started=latch(), devices=latch();
+    let calls=0;
+    const bench=openWorkbench(async cmd=>{
+        assert.equal(cmd,"devices");
+        calls++;
+        started.resolve();
+        return devices.promise;
+    });
+    t.after(()=>bench.deactivate());
+    assert.equal(bench.state.connectionPhase,"environment");
+    await started.promise;
+    assert.equal(bench.state.connectionPhase,"discovery");
+    devices.resolve({devices:[{id:"phone"}]});
+    await new Promise(setImmediate);
+    await Promise.all([bench.send("ready"),bench.live.send({type:"ready"})]);
+    assert.equal(calls,1);
+    assert.equal(bench.state.device,"phone");
+    assert.equal(bench.state.connectionPhase,undefined);
+});
+
+test("empty device probes back off, pause when hidden, and stop after authorization or explicit disconnect", async t=>{
+    t.mock.timers.enable({apis:["setTimeout"]});
+    let calls=0, devices=[];
+    const bench=openWorkbench(async command=>{
+        if (command==="detach") return {};
+        assert.equal(command,"devices");
+        calls++;
+        return {devices};
+    });
+    t.after(()=>bench.deactivate());
+    const tick=async ms=>{t.mock.timers.tick(ms);await new Promise(setImmediate);};
+    const state=()=>bench.live.messages.findLast(m=>m.type==="state");
+    await bench.live.send({type:"ready"});
+    assert.equal(state().connectionPhase,"waiting");
+    await tick(790);
+    assert.equal(calls,1);
+    await tick(100);
+    assert.equal(calls,2);
+    await tick(1100);
+    assert.equal(calls,2);
+    bench.setVisible(false);
+    await tick(20000);
+    assert.equal(calls,2);
+    bench.setVisible(true);
+    await tick(1);
+    assert.equal(calls,3);
+    devices=[{id:"only"}];
+    await tick(850);
+    assert.equal(calls,4);
+    assert.equal(state().device,"only");
+    assert.equal(state().streaming,true);
+    await tick(18000);
+    assert.equal(calls,4);
+    await bench.live.send({type:"disconnect",epoch:state().epoch});
+    devices=[];
+    await bench.send("devices");
+    bench.setVisible(false);
+    bench.setVisible(true);
+    await tick(18000);
+    assert.equal(calls,5);
+    assert.equal(state().disconnected,true);
+    assert.equal(state().streaming,false);
+});
+
+test("a lost display verifies unplug before resuming discovery, without sending input",async t=>{
+    t.mock.timers.enable({apis:["setTimeout"]});
+    const calls=[];
+    let devices=[{id:"phone"}];
+    const bench=openWorkbench(async command=>{
+        calls.push(command);
+        return {devices};
+    },{},{
+        async nextFrame(){ throw new Error("lost"); },
+        async close(){}
+    });
+    t.after(()=>bench.deactivate());
+    const state=()=>bench.live.messages.findLast(m=>m.type==="state");
+    await bench.live.send({type:"ready"});
+    devices=[];
+    await bench.live.send({type:"nextFrame",epoch:state().epoch});
+    await new Promise(setImmediate);
+    assert.equal(state().connectionPhase,"waiting");
+    assert.equal(state().device,undefined);
+    devices=[{id:"phone"},{id:"other"}];
+    t.mock.timers.tick(1000);
+    await new Promise(setImmediate);
+    assert.equal(state().device,undefined);
+    assert.equal(state().streaming,false);
+    assert.equal(state().devices.length,2);
+    assert.deepEqual(calls,["devices","devices","devices"]);
+});
+
+test("a hidden inspector postpones capture and reopens on the same selected device without stale pixels",async t=>{
+    const devices=latch(), painted=latch(), calls=[];
+    let sequence=0;
+    const bench=openWorkbench(async command=>{
+        calls.push(command);
+        if(command==="devices")return devices.promise;
+        if(command==="start")return {observation:{frameId:"screen"+(++sequence),nodes:[],quality:{complete:true}}};
+        if(command==="screenshot"){ painted.resolve(); return {path:bench.screenshotPath("ok.png")}; }
+        assert.fail(command);
+    },{},undefined,undefined,[],undefined,{openOnStart:false});
+    t.after(()=>bench.deactivate());
+    await bench.runCommand("harmonyAgent.inspect");
+    const opening=bench.live.send({type:"ready"});
+    bench.setVisible(false);
+    devices.resolve({devices:[{id:"only"}]});
+    await opening;
+    assert.deepEqual(calls,["devices"]);
+    bench.setVisible(true);
+    await painted.promise;
+    await new Promise(setImmediate);
+    assert.equal(bench.state.elements.picture.frameId,"screen1");
+    assert.deepEqual(calls,["devices","start","screenshot"]);
+});
+
+test("an unauthorized display gets bounded read-only retries even when HDC already lists one target",async t=>{
+    t.mock.timers.enable({apis:["setTimeout"]});
+    const calls=[];
+    let allowed=false;
+    const bench=openWorkbench(async cmd=>{
+        calls.push(cmd);
+        return {devices:[{id:"phone"}]};
+    },{},{
+        async nextFrame(){
+            if (!allowed) throw new Error("display unavailable");
+            return {data:Buffer.from([1]),width:100,height:200,mime:"image/jpeg"};
+        },
+        async close(){}
+    });
+    t.after(()=>bench.deactivate());
+    const state=()=>bench.live.messages.findLast(m=>m.type==="state");
+    await bench.live.send({type:"ready"});
+    const original=state().epoch;
+    await bench.live.send({type:"nextFrame",epoch:original});
+    await new Promise(setImmediate);
+    assert.ok(state().error);
+    assert.equal(state().streaming,false);
+    allowed=true;
+    t.mock.timers.tick(1100);
+    assert.equal(state().streaming,true);
+    assert.notEqual(state().epoch,original);
+    await bench.live.send({type:"nextFrame",epoch:state().epoch});
+    assert.equal(bench.live.messages.at(-1).type,"frame");
+    assert.deepEqual(calls,["devices","devices"]);
+});
+
+test("initial inspector shows one non-interactive preview then binds a fresh image to the tree",async t=>{
+    const fs=require("node:fs/promises"), phase=latch(), tree=latch();
+    const calls=[], frames=[];
+    const bench=openWorkbench(async command=>{
+        calls.push(command);
+        if (command==="devices") return {devices:[{id:"phone"}]};
+        if (command==="start") { phase.resolve();return tree.promise; }
+        assert.fail(command);
+    },{},{
+        async nextFrame(options) {
+            frames.push(options);
+            return {data:Buffer.from([frames.length]),width:100,height:200,mime:"image/jpeg"};
+        },
+        async close(){}
+    },undefined,[],v=>{
+        const open=v.window.createWebviewPanel;
+        v.Uri.file=file=>({fsPath:file});
+        v.window.createWebviewPanel=(...args)=>{
+            const panel=open(...args);
+            panel.webview.asWebviewUri=uri=>uri.fsPath;
+            return panel;
+        };
+    },{openOnStart:false});
+    t.after(()=>bench.deactivate());
+    await bench.runCommand("harmonyAgent.inspect");
+    const {live}=bench, state=()=>live.messages.findLast(m=>m.type==="state");
+    const init=live.send({type:"ready"});
+    await phase.promise;
+    assert.equal(state().connectionPhase,"controls");
+    assert.ok(!state().picking && state().streaming);
+    const {epoch}=state();
+    await live.send({type:"nextFrame",epoch});
+    const frame=live.messages.findLast(m=>m.type==="frame");
+    assert.equal(new Uint8Array(frame.data)[0],1);
+    await live.send({type:"nextFrame",epoch,drawnImage:frame.imageId});
+    assert.equal(frames.length,1);
+    await live.send({type:"gesture",epoch,geometry:frame.geometry,input:{kind:"click",x:25,y:25}});
+    assert.ok(live.messages.at(-1).error);
+    tree.resolve({observation:{frameId:"current",nodes:[],quality:{complete:true}}});
+    await init;
+    assert.ok(live.messages.some(m=>m.connectionPhase==="snapshot" && !m.picking));
+    assert.equal(state().picking,true);
+    assert.equal(state().streaming,false);
+    assert.equal(bench.state.elements.picture.frameId,"current");
+    const file=bench.state.elements.picture.src;
+    assert.deepEqual(await fs.readFile(file),Buffer.from([2]));
+    assert.ok(frames.length===2 && frames.every(f=>f.discardBuffered && f.single));
+    assert.deepEqual(calls,["devices","start"]);
+    bench.close();
+    await bench.deactivate();
+    await assert.rejects(fs.stat(file),{code:"ENOENT"});
+});
+
+test("losing visibility during a tree read does not trigger a fallback screenshot on the hidden panel",async t=>{
+    const reading=latch(), answer=latch(), calls=[];
+    const bench=openWorkbench(async cmd=>{
+        calls.push(cmd);
+        if(cmd==="devices")return {devices:[{id:"phone"}]};
+        if(cmd==="start"){ reading.resolve();return answer.promise; }
+        if(cmd==="screenshot")return {path:bench.screenshotPath("snapshot.png")};
+        assert.fail(cmd);
+    },{},undefined,undefined,[],undefined,{openOnStart:false});
+    t.after(()=>bench.deactivate());
+    await bench.runCommand("harmonyAgent.inspect");
+    const opening=bench.live.send({type:"ready"});
+    await reading.promise;
+    bench.setVisible(false);
+    answer.resolve({observation:{frameId:"tree",nodes:[],quality:{complete:true}}});
+    await opening;
+    assert.deepEqual(calls,["devices","start"]);
+    assert.equal(bench.state.elements.picture,undefined);
+    bench.setVisible(true);
+    await new Promise(setImmediate);
+    assert.deepEqual(calls,["devices","start","start","screenshot"]);
+    assert.equal(bench.state.elements.picture.frameId,"tree");
+});
+
 test("opening a local workflow does not wait for startup case indexing or phone detection", async () => {
     const discovery = latch(), index = latch(), probeStarted = latch(), indexStarted = latch();
     const plan = { version: "1", steps: [{ command: "back", input: {} }] };

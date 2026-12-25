@@ -45,6 +45,24 @@ function mockClock(t) {
     };
 }
 
+test("one-off inspector frames do not prefetch or revive an older image",async t=>{
+    const { calls, open }=mockDisplay(t);
+    const advance=mockClock(t);
+    const display=await open({prefetch:true});
+    const first=display.nextFrame({single:true,discardBuffered:true});
+    advance(650);
+    assert.equal(calls.length,1);
+    calls[0].complete();
+    await first;
+    const next=display.nextFrame({single:true,discardBuffered:true});
+    advance(650);
+    assert.equal(calls.length,2);
+    assert.doesNotMatch(calls[1].args[3],/HA_SAME/);
+    calls[1].complete();
+    await next;
+    await display.close();
+});
+
 test("closing the preview drains the only pending capture without starting another shell", async t => {
     const { calls, open } = mockDisplay(t);
     const display = await open();

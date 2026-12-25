@@ -8,11 +8,15 @@ Follow the [illustrated guide](https://github.com/andyandymike/harmony-automatio
 
 ## Install
 
-The `0.20.45` VSIX includes the Harmony Agent runtime. You can use the workbench without installing a separate CLI, wheel or pip package.
+The `0.20.46` VSIX includes the Harmony Agent runtime. You can use the workbench without installing a separate CLI, wheel or pip package.
 
 1. Install desktop VS Code 1.101 or later and Python 3.10+ on the computer that connects to your phone. For device access, install official HDC through the DevEco SDK or HarmonyOS Command Line Tools.
-2. In VS Code, choose **Extensions → Install from VSIX…** and select `harmony-agent-workbench-0.20.45.vsix`.
+2. In VS Code, choose **Extensions → Install from VSIX…** and select `harmony-agent-workbench-0.20.46.vsix`.
 3. Open a trusted workspace and click **Harmony Agent** in the Activity Bar. The workbench checks for installed tools. On a Mac, you can launch VS Code from Finder. Discovery checks common DevEco Studio, Homebrew and Python locations even when those tools are absent from PATH.
+
+The workbench looks for your phone as it opens. Unlock the phone and approve debugging if prompted. Keep the workbench visible while waiting and it will check again automatically. Choose a device if several are connected. After a manual disconnect, select **Reconnect**.
+
+When **Elements** opens, the first preview is read-only. Keep the phone on the same page until the workbench finishes matching the elements and you can select a control.
 
 ### Check or change detected paths
 
@@ -39,7 +43,7 @@ For a local build, clone the [project repository](https://github.com/andyandymik
 ```sh
 cd extensions/vscode
 npm run package
-code --install-extension ./harmony-agent-workbench-0.20.45.vsix
+code --install-extension ./harmony-agent-workbench-0.20.46.vsix
 ```
 
 If the `code` command is unavailable, install the generated VSIX from the Extensions menu. For a separate CLI to run from your terminal, follow the [standalone installation guide](https://github.com/andyandymike/harmony-automation-agent/blob/main/docs/installation.md).

@@ -200,7 +200,7 @@ class ProjectRuntime {
         return true;
     }
 
-    async ready(offer = false, recheck = false, rescan = false) {
+    async ready(offer = false, recheck = false, rescan = false, options) {
         if (!this.loading || (recheck && !this.inUse())) this.refresh();
         let loading;
         do { loading = this.loading; await loading; } while (loading !== this.loading);
@@ -214,7 +214,7 @@ class ProjectRuntime {
         }
         this.apply();
         if (this.current === settings && this.tools && !this.inUse())
-            await this.tools.ensure(offer, rescan);
+            await this.tools.ensure(offer, rescan, options);
     }
 
     choose(force = true) {

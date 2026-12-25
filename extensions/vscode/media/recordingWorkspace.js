@@ -1,5 +1,9 @@
 import {escapeHtml as html} from "./ui/controls.js";
 
+export function preparingElements(model) {
+    return model?.connectionPhase==="controls" || model?.connectionPhase==="snapshot";
+}
+
 // The preview channel and the workbench use different field names. A general
 // workbench error (for example a workflow parse error) is not a preview failure.
 export function deviceConnection(model, t) {
@@ -9,9 +13,16 @@ export function deviceConnection(model, t) {
     const disconnected=model.disconnected ?? model.deviceDisconnected;
     const setup=model.runtimeError || model.lookupError || model.deviceLookupError;
     const preview=model.previewError || (model.type==="state" && model.error);
+    const phase=model.connectionPhase;
     const info=(kind,title,detail,status=title)=>({kind,title,detail,status});
     if (connected && disconnected) return info("disconnected",t.liveDisconnected,t.stationReconnectFirst);
-    if (!connected && checking) return info("checking",t.stationCheckingDevices,t.stationOfflineWork);
+    if (!connected && !devices.length && phase==="waiting" && !setup)
+        return info("offline",t.stationWaitingScreen,t.stationWaitingForDevice+" "+t.stationRetryScheduled,t.stationNoSignal);
+    if (!connected && (checking || phase==="environment" || phase==="discovery")) {
+        const title=phase==="environment" ? t.stationCheckingTools :
+            phase==="discovery" ? t.stationFindingPhone : t.stationCheckingDevices;
+        return info("checking",title,t.stationOfflineWork);
+    }
     if (setup) return info("setup",t.stationDeviceLookupFailed,setup);
     if (!connected && devices.length) {
         const help=model.draftLocation || model.draft ? (model.recording ? t.xFinishRecording : t.xReviewRecording) : t.stationPickHelp;
@@ -19,12 +30,14 @@ export function deviceConnection(model, t) {
     }
     if (!connected) return info("offline",t.stationWaitingScreen,t.stationWaitingForDevice,t.stationNoSignal);
     if (preview) return info("preview",t.liveUnavailable,preview);
-    return info("connected",t.liveConnecting,"",t.liveOn);
+    if (preparingElements(model)) return info("connected",t.stationFirstFrame,t.stationKeepScreen,
+        phase==="controls" ? t.stationLoadingElements : t.stationMatchingScreen);
+    return info("connected",t.stationFirstFrame,"",t.liveOn);
 }
 
 export function recordingWorkspace(model, t) {
     const {kind,detail}=deviceConnection(model,t);
-    const help=kind==="connected" ? t.recordFromPreview : kind==="setup" ? t.stationSetupHelp :
+    const help=kind==="connected" ? detail || t.recordFromPreview : kind==="setup" ? t.stationSetupHelp :
         kind==="preview" ? t.stationPreviewHelp : detail;
     return `<section class="record-workspace">
         <h1>${html(t.noWorkflow)}</h1>

@@ -7,6 +7,7 @@ const { createHash, randomUUID } = require("node:crypto");
 const { setTimeout: delay } = require("node:timers/promises");
 const vscode = require("vscode");
 const { AgentClient } = require("./agent");
+const { discoverDevices } = require("./deviceDiscovery");
 const { RecordingWorker } = require("./recordingWorker");
 const journal = require("./recordingJournal");
 const { ProjectRuntime, projectHdc, pythonPath, toolPath } = require("./projectRuntime");
@@ -74,6 +75,7 @@ class Workbench {
         this.context = context;
         this.storage = context.storageUri || context.globalStorageUri;
         this.workspaceStateDir = path.join(this.storage.fsPath, "agent");
+        this.previewDir = path.join(this.storage.fsPath, "inspector-preview");
         this.pytestArtifactDir = path.join(this.storage.fsPath,"pytest-artifacts");
         const shared = this.config.get("stateDir");
         this.stateDir = shared && path.isAbsolute(shared) ? path.normalize(shared) : this.workspaceStateDir;
@@ -215,13 +217,13 @@ class Workbench {
         const panel = vscode.window.createWebviewPanel("harmonyAgent.workbench", "Harmony Agent", vscode.ViewColumn.Active, {
             enableScripts: true,
             retainContextWhenHidden: true,
-            localResourceRoots: [media, vscode.Uri.file(this.stateDir), vscode.Uri.file(this.pytestArtifactDir)],
+            localResourceRoots: [media, vscode.Uri.file(this.stateDir), vscode.Uri.file(this.pytestArtifactDir),vscode.Uri.file(this.previewDir)],
         });
         this.panel = panel;
         const webview = panel.webview;
         const resource = name => webview.asWebviewUri(vscode.Uri.joinPath(media, name));
         const live = this.livePanel = new LiveDevicePanel(this, panel);
-        let initialized = false;
+        let initialized = false, initialDevices;
         webview.onDidReceiveMessage(async message => {
             if (this.panel !== panel) return;
             if (message.type === "ready") {
@@ -234,7 +236,8 @@ class Workbench {
                 this.publish();
                 if (!initialized) {
                     initialized = true;
-                    if (!this.state.draft) await Promise.all([this.loadTestLibrary(panel), this.listDevices()]);
+                    if (!this.state.draft) await Promise.all([this.loadTestLibrary(panel), initialDevices || this.listDevices()]);
+                    initialDevices = undefined;
                 }
             } else if (message.type === "workspaceTab") {
                 await this.openTool(message.view);
@@ -345,12 +348,24 @@ class Workbench {
         });
         panel.onDidChangeViewState(() => {
             live.sync();
+            if (!panel.visible) {
+                this.stopWaiting();
+                live.stopRetry();
+                if (this.deviceLookup?.retry && !this.state.devices.length) this.cancelDeviceLookup();
+            } else if (initialized && !this.deviceLookup) {
+                if (this.canWaitForDevice()) {
+                    if (this.state.busy) this.waitForDevice();
+                    else void this.listDevices(true);
+                }
+                else void this.ensureInspector();
+            }
             if (panel.visible && !this.state.draft) void this.refreshPlanSummary();
         });
         panel.onDidDispose(() => {
             if (this.panel !== panel) return;
             this.panel = this.livePanel = undefined;
             this.cancelDeviceLookup();
+            const previewDone=this.elements.clearPreview();
             this.planRead = undefined;
             this.planWatch?.dispose();
             this.planWatch = this.watchedUri = undefined;
@@ -367,7 +382,7 @@ class Workbench {
             const previousClose = this.closingLive;
             const closing = async () => {
                 // Retire the screen immediately. Finish acknowledged work before freezing the draft.
-                await Promise.all([live.stop(), previousClose, currentAction?.catch(() => {}), nativeCaptureDone]);
+                await Promise.all([live.stop(), previousClose, currentAction?.catch(() => {}), nativeCaptureDone, previewDone]);
                 if (this.networks.activeCapture) await this.networks.finishNative();
                 if (this.state.recording) await this.stopRecording();
             };
@@ -378,6 +393,9 @@ class Workbench {
                     this.publish();
                 });
         });
+        // Resolve the user's runtime while VS Code loads the Webview's modules.
+        // The first ready message joins this exact request, even if it finished early.
+        if (!this.state.draft && panel.visible) initialDevices=this.listDevices();
         webview.html = `<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src ${webview.cspSource}; style-src ${webview.cspSource}; img-src ${webview.cspSource};">
@@ -675,7 +693,7 @@ class Workbench {
         const capture = this.networks.activeCapture && this.networks.captureInfo;
         const active = this.state.run;
         void this.panel.webview.postMessage({
-            state: {...this.state,...report,testView:report.repairInProgress ? "run" : this.recordingView, runtimeName: this.projectRuntime.current.name,
+            state: {...this.state,...report,connectionPhase:this.connectionPhase,testView:report.repairInProgress ? "run" : this.recordingView, runtimeName: this.projectRuntime.current.name,
                 aiProvider:this.aiProvider, copilotModel:this.copilotModel, activeCopilotModel:this.activeCopilotModel,
                 runtimeError: this.projectRuntime.current.error,
                 failureReview: reviewCaseFailure(report.run),
@@ -708,8 +726,9 @@ class Workbench {
             uncertain && this.text.recordingCheckPhone].filter(Boolean).join(" · ");
     }
 
-    async perform(action, { runtime = true } = {}) {
+    async perform(action, { runtime = true, inspector = false } = {}) {
         if (this.state.busy) return this.text.deviceBusy;
+        if (inspector && this.elements.picking && !this.state.draft) this.inspectorPhase="controls";
         this.actionController = new AbortController();
         this.state.busy = true;
         this.state.error = "";
@@ -731,6 +750,7 @@ class Workbench {
             this.state.error = this.errorMessage(error);
             return this.state.error;
         } finally {
+            this.inspectorPhase=undefined;
             this.runtimeOperation = false;
             if (!this.state.recording) this.closeRecordingWorker();
             this.pendingAction = undefined;
@@ -846,7 +866,7 @@ class Workbench {
         if (tab === "exploration" && !["explore","revision"].includes(this.state.caseComposition?.mode)) {
             await this.explorations.handle({type:"explorationOpen"});
         } else if (tab === "inspect" && this.state.devices.includes(this.state.device) && !this.state.deviceDisconnected) {
-            if (!this.elements.canReuseSnapshot()) await this.perform(() => this.refreshInspector());
+            if (!this.elements.canReuseSnapshot()) await this.perform(() => this.refreshInspector(),{inspector:true});
         } else if (tab === "recordings" && !this.state.draft) {
             void this.loadTestLibrary(this.panel);
         }
@@ -1047,24 +1067,80 @@ class Workbench {
         await this.act({command,ref:node.ref,direction,text:input.text,frameId:this.state.page.frameId},locator);
     }
 
+    get connectionPhase() {
+        if (this.state.tool==="inspect" && this.inspectorPhase) return this.inspectorPhase;
+        if (this.state.deviceDisconnected || this.state.devices.includes(this.state.device)) return;
+        if (this.waitTimer || this.deviceLookup?.retry) return "waiting";
+        if (this.deviceLookup) return this.deviceLookup.runtime ? "discovery" : "environment";
+    }
+
+    async checkLostPhone(device) {
+        const state=this.state, live=this.livePanel;
+        const current=()=>live && live===this.livePanel && live.error && this.panel.visible &&
+            state.device===device && !state.deviceDisconnected && !state.draft && !this.networks.activeCapture;
+        // A dropped USB connection may interrupt the first inspector read.
+        // Let that operation finish before changing any device selection.
+        while (current() && (this.pendingAction || this.deviceLookup))
+            await Promise.allSettled([this.pendingAction,this.deviceLookup?.done]);
+        if (!current() || state.busy || state.deviceLookupError) return;
+        await this.listDevices(true);
+        // HDC can list a phone before its display is authorized.
+        if (current() && !state.deviceLookupError && state.devices.includes(device)) live.retryDisplay(device);
+    }
+
+    canWaitForDevice() {
+        const state=this.state;
+        return this.panel?.visible && !state.devices.length && !state.deviceDisconnected && !state.draft &&
+            (!state.deviceLookupError || this.transientLookup) && !this.networks.activeCapture && !this.projectRuntime.current.error;
+    }
+
+    stopWaiting() {
+        clearTimeout(this.waitTimer);
+        this.waitTimer=undefined;
+        this.emptyProbes=0;
+    }
+
+    waitForDevice() {
+        if (!this.canWaitForDevice() || this.waitTimer || this.deviceLookup) return;
+        const delay=[800,1500,3000,5000][this.emptyProbes||0] ?? 10000;
+        this.emptyProbes=(this.emptyProbes||0)+1;
+        this.waitTimer=setTimeout(()=>{
+            this.waitTimer=undefined;
+            if (!this.canWaitForDevice()) return;
+            if (this.state.busy) this.waitForDevice();
+            else void this.listDevices(true);
+        },delay);
+        this.waitTimer.unref?.();
+    }
+
     cancelDeviceLookup() {
+        this.stopWaiting();
         this.deviceLookup?.controller.abort();
         this.deviceLookup = undefined;
         this.state.discoveringDevices = false;
     }
 
-    listDevices() {
+    listDevices(retry=false) {
         if (this.deviceLookup) return this.deviceLookup.done;
-        const job = this.deviceLookup = { panel: this.panel, controller: new AbortController() };
-        this.state.discoveringDevices = true;
+        clearTimeout(this.waitTimer);
+        this.waitTimer=undefined;
+        if (!retry) this.emptyProbes=0;
+        const job = this.deviceLookup = { panel: this.panel, controller: new AbortController(),retry };
+        this.state.discoveringDevices = !retry;
         this.state.deviceLookupError = undefined;
-        if (this.livePanel) this.livePanel.error = undefined;
+        this.transientLookup = false;
+        if (this.livePanel && !retry) this.livePanel.error = undefined;
         job.done = this.probeDevices(job).catch(error => {
-            if (this.deviceLookup === job) this.state.deviceLookupError = this.errorMessage(error);
+            if (this.deviceLookup !== job) return;
+            this.state.deviceLookupError = this.errorMessage(error);
+            this.transientLookup = this.emptyProbes<3 &&
+                ["HDC_COMMAND_FAILED","HDC_RESPONSE_INVALID","HDC_TIMEOUT","DEVICE_DISCOVERY_TIMEOUT"].includes(error.code);
         }).finally(() => {
             if (this.deviceLookup !== job) return;
             this.deviceLookup = undefined;
             this.state.discoveringDevices = false;
+            if (!this.state.devices.length) this.waitForDevice();
+            else this.stopWaiting();
             this.publish();
         });
         this.publish();
@@ -1073,10 +1149,12 @@ class Workbench {
 
     async probeDevices(job) {
         await this.closingLive;
-        await this.projectRuntime.ready(Boolean(job.panel), true);
+        if (this.deviceLookup!==job || this.panel!==job.panel) return;
+        await this.projectRuntime.ready(Boolean(job.panel) && !job.retry, !job.retry, false, {deferSave:true});
         if (this.deviceLookup !== job || this.panel !== job.panel) return;
         job.runtime = this.projectRuntime.current;
-        const { devices } = await this.agent.call("devices", {}, { signal: job.controller.signal, timeout: 20000 });
+        if (!job.retry) this.publish();
+        const { devices } = await discoverDevices(this,{ signal: job.controller.signal, timeout: 20000 });
         while (this.deviceLookup === job && this.pendingAction) await this.pendingAction.catch(() => {});
         const current = () => this.deviceLookup === job && this.panel === job.panel && this.projectRuntime.current === job.runtime;
         if (!current()) return;
@@ -1093,9 +1171,27 @@ class Workbench {
         if (!this.state.draft && !this.networks.activeCapture && !this.state.devices.includes(this.state.device)) {
             this.state.device = devices.length === 1 ? devices[0].id : undefined;
             this.state.actions = [];
-            if (this.state.tool === "inspect" && !this.state.busy && !this.state.deviceDisconnected)
-                await this.perform(() => this.refreshInspector(current));
+            if (this.state.device && !this.state.deviceDisconnected && this.panel?.visible)
+                this.livePanel?.prime(this.state.device);
         }
+        if (!this.livePanel?.error) await this.ensureInspector(current);
+    }
+
+    async ensureInspector(current) {
+        const state=this.state;
+        if (state.tool!=="inspect" || !this.panel?.visible || state.busy || state.draft || state.deviceDisconnected ||
+            !state.devices.includes(state.device) || this.networks.activeCapture) return;
+        if (!state.page?.elements || (this.elements.picking && !state.elements?.picture?.src))
+            await this.perform(() => this.refreshInspector(current),{inspector:true});
+    }
+
+    async connectInspector(current) {
+        if (this.state.tool==="inspect" && this.elements.picking && !this.state.draft &&
+            !this.state.deviceDisconnected && this.state.devices.includes(this.state.device)) {
+            this.inspectorPhase="controls";
+            this.publish();
+        }
+        await this.refreshInspector(current);
     }
 
     async selectDevice(device) {
@@ -1117,7 +1213,7 @@ class Workbench {
         this.state.deviceDisconnected = false;
         this.caseAuthoring.invalidateLiveTargets();
         this.state.actions = [];
-        await this.refreshInspector();
+        await this.connectInspector();
     }
 
     async disconnectDevice(device, live) {
@@ -1129,6 +1225,7 @@ class Workbench {
             await this.detach();
             this.state.deviceDisconnected = true;
             this.caseAuthoring.invalidateLiveTargets();
+            this.elements.invalidateSnapshot();
             this.publish();
         });
         await live.closing;

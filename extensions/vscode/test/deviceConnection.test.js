@@ -30,6 +30,17 @@ test("workbench and preview agree on device status in both languages without mis
         }
         assert.equal(deviceConnection({...phone,error:"Workflow parse error"},t).kind,"connected");
         assert.equal(deviceConnection({devices:["A"],draft:{location:"ai"}},t).detail,t.xReviewRecording);
+        for (const phase of ["environment","discovery","waiting","controls","snapshot"]) {
+            const context=phase==="controls" || phase==="snapshot" ? phone : {};
+            const model={...context,connectionPhase:phase};
+            const result=deviceConnection(model,t);
+            assert.deepEqual(deviceConnection({type:"state",...model},t),result);
+            assert.ok(result.status && result.title && result.detail);
+            assert.equal(recordingWorkspace(model,t).includes(t.stationRetryScheduled),phase==="waiting");
+        }
+        assert.equal(deviceConnection({connectionPhase:"waiting",devices:["A","B"]},t).kind,"select");
+        assert.equal(deviceConnection({connectionPhase:"waiting",deviceLookupError:"Failure"},t).kind,"setup");
+        assert.equal(deviceConnection({...phone,deviceDisconnected:true,connectionPhase:"controls"},t).kind,"disconnected");
     }
 });
 
@@ -68,6 +79,8 @@ test("live preview", async t => {
     const preview = await previewHarness(t);
     await t.test("recovery actions use settings, retry, focus or reconnect and preserve pending AI review while disconnected",
         () => checkRecovery(preview));
+    await t.test("discovery, scheduled retries and a read-only first frame report distinct connection stages",
+        context=>checkStartup(context,preview));
     await t.test("recording starts with elements and supports manual mode changes before and during a recording",
         () => checkRecordingModes(preview));
     await t.test("inline recording choices are scoped to the pending request and a missed receipt is a separate decision",()=>{
@@ -185,6 +198,65 @@ test("live preview", async t => {
         assert.deepEqual(messages.pop(),{...next,epoch:18});
     });
 });
+
+async function checkStartup(t,{nodes,messages,update,receive}) {
+    global.createImageBitmap=async()=>({width:100,height:200,close(){}});
+    t.after(()=>{ delete global.createImageBitmap; });
+    let epoch=30;
+    for (const language of ["en","zh-CN"]) {
+        const text=messagesFor(language);
+        for (const [connectionPhase,label] of [["environment",text.stationCheckingTools],["discovery",text.stationFindingPhone]]) {
+            update(language,{discovering:true,connectionPhase});
+            assert.equal(nodes.status.textContent,label);
+            assert.equal(nodes.status.dataset.loading,"true");
+            assert.equal(nodes["empty-retry"].hidden,true);
+        }
+        update(language,{connectionPhase:"waiting"});
+        assert.equal(nodes.status.dataset.loading,"false");
+        assert.equal(nodes["empty-retry"].disabled,false);
+        assert.ok(nodes["empty-detail"].textContent.includes(text.stationRetryScheduled));
+        update(language,{});
+        assert.ok(!nodes["empty-detail"].textContent.includes(text.stationRetryScheduled));
+        const live={connected:true,device:"A",devices:["A"],streaming:true,picking:false,epoch:++epoch};
+        messages.length=0;
+        update(language,live);
+        assert.equal(nodes.status.textContent,text.stationFirstFrame);
+        assert.deepEqual(messages.pop(),{type:"nextFrame",channel:"live",epoch});
+        update(language,{...live,tool:"inspect",connectionPhase:"controls"});
+        assert.equal(nodes.status.textContent,text.stationLoadingElements);
+        assert.equal(nodes["empty-detail"].textContent,text.stationKeepScreen);
+        receive({type:"frame",epoch,geometry:1,imageId:1,width:100,height:200});
+        await new Promise(setImmediate);
+        assert.deepEqual(messages.pop(),{type:"nextFrame",channel:"live",epoch,drawnImage:1});
+        for (const connectionPhase of ["controls","snapshot"]) {
+            update(language,{...live,connectionPhase});
+            assert.equal(nodes.status.textContent,connectionPhase==="controls"?text.stationLoadingElements:text.stationMatchingScreen);
+            assert.equal(nodes.status.dataset.loading,"true");
+            assert.equal(nodes.status.dataset.live,"false");
+            assert.equal(nodes.screen.hidden,false);
+            assert.equal(nodes.screen.dataset.touch,"false");
+            assert.ok(nodes["phone-controls"].hidden && nodes.home.disabled && nodes.record.disabled);
+            assert.ok(nodes["phone-text"].readOnly && nodes["task-read"].disabled);
+            nodes.home.handlers.click();
+            nodes.record.handlers.click();
+            await new Promise(setImmediate);
+            assert.deepEqual(messages,[]);
+        }
+        update(language,{...live,tool:"inspect",picking:true,streaming:false,epoch:++epoch});
+        assert.equal(nodes.status.textContent,text.stationFrozenScreen);
+        assert.equal(nodes.status.dataset.loading,"false");
+        assert.ok(nodes.screen.hidden && nodes.empty.hidden);
+        update(language,{...live,epoch:++epoch});
+        receive({type:"frame",epoch,geometry:1,imageId:2,width:100,height:200});
+        await new Promise(setImmediate);
+        assert.equal(nodes.status.textContent,text.liveOn);
+        assert.equal(nodes.screen.dataset.touch,"true");
+        assert.equal(nodes.status.dataset.loading,"false");
+        assert.ok(!nodes.home.disabled && !nodes.record.disabled);
+    }
+    messages.length=0;
+    update("en",{});
+}
 
 async function checkRecovery({nodes, messages, update, picker}) {
     for (const language of ["zh-CN","en"]) {
