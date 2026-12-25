@@ -1,6 +1,7 @@
 "use strict";
 
-const { parseLocator, selectNodes } = require("../media/elementsLocator");
+const { activeDialog, parseLocator, selectNodes } = require("../media/elementsLocator");
+const { buttonLabelTarget } = require("./controlRecording");
 
 const targetCommands = new Set(["press", "fill", "scroll", "wait"]);
 const capability = {press:"pressable", fill:"editable", scroll:"scrollable"};
@@ -29,7 +30,7 @@ function describeLocator(target) {
 
 const identityFields = ["id","key","accessibilityId","description","hint","text"];
 
-function frameLocators(nodes) {
+function frameLocators(nodes, press) {
     const byRef = new Map(), index = new Map(), ancestry = new Map(), cache = new Map();
     for (const node of nodes) {
         if (node.ref) byRef.set(node.ref,node);
@@ -72,6 +73,8 @@ function frameLocators(nodes) {
             const label = ["description","hint","text"].includes(field);
             if (!value || label && sensitive.test(value) || field==="text" && (attrs.editable===true || node.editable)) continue;
             options.push({...scope,[field]:value,...(label && attrs.type && {type:attrs.type})});
+            // A checkable row and its caption may expose the same control ID.
+            if (press && field==="id" && attrs.type) options.push({...scope,id:value,type:attrs.type});
             if (label && attrs.id) options.push({...scope,id:attrs.id,[field]:value});
         }
         candidates.set(node,options);
@@ -106,6 +109,38 @@ function hasScreenBounds(node) {
         bounds.right>bounds.left && bounds.bottom>bounds.top;
 }
 
+function blockedByDialog(node, ancestors, dialog, containers) {
+    if (node===dialog) return true;
+    const b = node.bounds, d = dialog.bounds;
+    // The picture picker receives flat boxes, without the hierarchy needed by hitsAt.
+    // A partially obscured box cannot safely claim the whole tap region either.
+    if (!ancestors.includes(dialog))
+        return b.left<d.right && b.top<d.bottom && b.right>d.left && b.bottom>d.top;
+    return node.type==="Column" && !containers.has(node) && !node.id && !node.text &&
+        !node.attributes?.description && !node.attributes?.hint &&
+        b.left===d.left && b.top===d.top && b.right===d.right && b.bottom===d.bottom;
+}
+
+function skipPressDecoration(node, ancestors, frame, containers) {
+    if (node.pressable || node.editable) return false;
+    const attrs = node.attributes;
+    if (!node.text && !attrs?.description && !attrs?.hint &&
+        (containers.has(node) || /^(?:root|window|page|navigation|column|row|stack|flex)$/i.test(node.type || ""))) return true;
+    // Screen picking prefers the smallest box. Don't let a decorative child
+    // replace the actionable owner, or bypass a rejected button label.
+    const owner = ancestors.find(item=>item.pressable || item.editable);
+    if (!owner || !hasScreenBounds(owner)) return false;
+    return owner.type==="Button" || Boolean(owner.pressTarget || frame.locator(owner,frame.parents(owner)));
+}
+
+function pressBounds(node, button, containers) {
+    // An option can have a separate radio button beside its caption. Keep
+    // the height of the row but never assign that button to the caption.
+    if (!button || node.type!=="Row" || !containers.has(node)) return node.bounds;
+    const {left,right} = button.node.bounds;
+    return {...node.bounds,left,right};
+}
+
 function observationsForStep(locator, sources, bundle) {
     const current = canonicalLocator(locator?.owner[locator.field]);
     const choices = [];
@@ -114,8 +149,14 @@ function observationsForStep(locator, sources, bundle) {
     for (const {nodes, source, complete} of sources) {
         if (source === "live" && current) matches = {count:selectNodes(nodes,current).length, complete};
         const live = source==="live";
-        const frame = frameLocators(nodes);
         const required = locator?.capability;
+        const press = live && required==="pressable";
+        const frame = frameLocators(nodes,press);
+        const dialog = press && activeDialog(nodes);
+        const containers = new Set();
+        if (press) for (const node of nodes) {
+            if (node.pressable || node.editable) for (const parent of frame.parents(node)) containers.add(parent);
+        }
         for (const node of nodes) {
             if (node.visible===false || !live && bundle && node.bundle && node.bundle!==bundle) continue;
             const attrs = node.attributes;
@@ -124,24 +165,25 @@ function observationsForStep(locator, sources, bundle) {
                 if (!hasScreenBounds(node) || [node,...ancestors].some(item=>item.visible===false || item.attributes?.enabled===false)) continue;
                 if (required==="editable" && (!node.editable || !frame.fillId(node))) continue;
                 if (required==="scrollable" && !node.scrollable) continue;
-                if (required==="pressable" && !node.parent && !node.pressable && !node.editable &&
-                    !node.text && !attrs?.description && !attrs?.hint && /^(?:root|window|page|column|row|stack|flex)$/i.test(node.type || "")) continue;
+                if (dialog && blockedByDialog(node,ancestors,dialog,containers)) continue;
+                if (press && skipPressDecoration(node,ancestors,frame,containers)) continue;
             } else if (required && !live && required!=="pressable" && node[required]===false) {
                 continue;
             }
             const saved = !live && node.selector && !(node.editable && node.selector.text) &&
                 !sensitive.test(node.selector.text || "") ? node.selector : undefined;
-            const selector = frame.locator(node,ancestors) || saved;
+            const button = press && node.pressTarget ? buttonLabelTarget(nodes,node) : undefined;
+            const selector = button ? button.locator : frame.locator(node,ancestors) || saved;
             if (!selector) continue;
             const encoded = JSON.stringify(selector);
             if (seen.has(encoded)) continue;
-            const label = (node.editable ? attrs?.description || attrs?.hint : node.label) || node.id || node.type;
+            const label = button?.node.text || (node.editable ? attrs?.description || attrs?.hint : node.label) || node.id || node.type;
             if (!label) continue;
             seen.add(encoded);
             const scope = selector.within?.id || selector.within?.description || selector.within?.text;
             const detail = [node.id,node.type,scope].filter(value=>value && value!==label).join(" · ").slice(0,210);
             choices.push({selector,source,label:String(label).slice(0,120),detail,
-                ...(live && hasScreenBounds(node) && {bounds:node.bounds})});
+                ...(live && hasScreenBounds(node) && {bounds:pressBounds(node,button,containers)})});
         }
     }
     return {choices, matches};

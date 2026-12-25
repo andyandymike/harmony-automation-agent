@@ -8,10 +8,10 @@ Follow the [illustrated guide](https://github.com/andyandymike/harmony-automatio
 
 ## Install
 
-The `0.20.38` VSIX includes the Harmony Agent runtime. You can use the workbench without installing a separate CLI, wheel or pip package.
+The `0.20.42` VSIX includes the Harmony Agent runtime. You can use the workbench without installing a separate CLI, wheel or pip package.
 
 1. Install desktop VS Code 1.101 or later and Python 3.10+ on the computer that connects to your phone. For device access, install official HDC through the DevEco SDK or HarmonyOS Command Line Tools.
-2. In VS Code, choose **Extensions → Install from VSIX…** and select `harmony-agent-workbench-0.20.38.vsix`.
+2. In VS Code, choose **Extensions → Install from VSIX…** and select `harmony-agent-workbench-0.20.42.vsix`.
 3. Open a trusted workspace and click **Harmony Agent** in the Activity Bar. The workbench checks for installed tools. On a Mac, you can launch VS Code from Finder. Discovery checks common DevEco Studio, Homebrew and Python locations even when those tools are absent from PATH.
 
 ### Check or change detected paths
@@ -39,7 +39,7 @@ For a local build, clone the [project repository](https://github.com/andyandymik
 ```sh
 cd extensions/vscode
 npm run package
-code --install-extension ./harmony-agent-workbench-0.20.38.vsix
+code --install-extension ./harmony-agent-workbench-0.20.42.vsix
 ```
 
 If the `code` command is unavailable, install the generated VSIX from the Extensions menu. For a separate CLI to run from your terminal, follow the [standalone installation guide](https://github.com/andyandymike/harmony-automation-agent/blob/main/docs/installation.md).
@@ -104,13 +104,19 @@ The case exploration report shows whether the script reached the starting point 
 
 ## Record by hand
 
-Select **Start recording** above the phone preview. Touch the phone or click the preview to set this recording's input source. The recorder uses that source until you finish. If phone touch capture is unavailable, record in the preview. Recorded steps appear in **Tests**.
+Above the phone preview, choose **Auto** or **Preview only**, then select **Start recording**. Auto uses the first screen you touch until you finish. Preview only starts faster by skipping phone touch monitoring. In **Tests**, browse earlier groups of 40 steps or return to the latest step. Finish recording to see the full list.
 
 Each recording starts in **Elements** mode. Switch to **Coordinates** above the preview before recording or while recording. Switching affects future steps only.
 
-If a tap cannot be matched to one element, select **Use coordinates once** to perform and record that tap in the preview. Cancel to skip it. For a touch already made on the phone, this choice only decides whether to save the step. The next tap still uses **Elements**.
+If a tap cannot be matched to one element, choose **Use coordinates once** or **Use coordinates and don't ask again**. The second option still tries elements first and automatically uses coordinates for unmatched gestures until you finish this recording. Select **Ask again** above the preview to restore prompts sooner. Each new recording starts with prompts enabled.
+
+Cancel skips the action in the preview. For a touch already made on the phone, Cancel leaves the step out of the recording. Sending raw text or going to the Home screen still requires separate confirmation in Elements mode.
 
 UiTest can provide touch-time control information from API 20. A workflow with both kinds of steps requires runtime `0.1.0a11` or later.
+
+When a row and its label share an ID, the recorder can distinguish them by type. For a button without an ID, it can use a unique text label inside the button. Replay these steps in the same app language. If a match is ambiguous, choose coordinates for that step or cancel.
+
+In a dialog with a list of options, tap the option text. A separate radio button may not have its own unique locator. In **Elements**, you can select a caption and add a press step for the enclosing control while keeping the caption selected for inspection.
 
 To send text, first focus the input field in the phone preview, then type or paste into **Keyboard** and send it. **Recent apps** uses the phone's gesture navigation. Pinch requires a device with multi-finger touch injection.
 

@@ -7,12 +7,16 @@ const { createHash, randomUUID } = require("node:crypto");
 const { setTimeout: delay } = require("node:timers/promises");
 const vscode = require("vscode");
 const { AgentClient } = require("./agent");
+const { RecordingWorker } = require("./recordingWorker");
 const { ProjectRuntime, projectHdc, pythonPath, toolPath } = require("./projectRuntime");
 const { Environment } = require("./environment");
 const { pageView, recordedPlan, moveListItem, runView, withAuthoredTargets, compareRuns, deviceRecordingFormat } = require("./model");
 const { summarizePlan, caseExplorationCheckpoints } = require("./planSummary");
 const { startRecorder, replayGesture, validateRecording } = require("./deviceRecorder");
-const { controlCommands, controlTarget, phoneControlStep, scrollDirection, boundaryControls } = require("./controlRecording");
+const { controlCommands, controlTarget, scrollDirection, boundaryControls, buttonLabelTarget } = require("./controlRecording");
+const { acceptPhonePage, resolvePhoneStep, transientLayout } = require("./phoneRecording");
+const {canPressDirect} = require("../media/pressTarget");
+const {dialogContent} = require("../media/elementsLocator");
 const { LiveDevicePanel } = require("./liveDevicePanel");
 const { liveDeviceMarkup, phoneTaskMarkup } = require("./liveDeviceMarkup");
 const { registerCopilotMcp } = require("./aiIntegration");
@@ -62,7 +66,7 @@ const networkDeviceActions = new Set(["networkNative", "networkNativeChoose", "n
     "networkStep", "networkExplorationStep"]);
 const localCaseActions = new Set(["openPlan", "editPlan", "caseOpen", "caseNew", "caseReview", "caseDuplicate", "caseRemove", "caseHideSelected", "caseRestore",
     "caseCancel", "caseMoveStep", "caseStepAction", "caseEdit", "caseSave", "caseTargets", "openPytest", "repairApply", "repairDraft",
-    "saveRecordingCase", "savePlan", "discardRecord", "moveRecordedStep", "removeStep", "removeRecordedSteps", "undoRecordedRemoval", "report", "step"]);
+    "saveRecordingCase", "savePlan", "discardRecord", "restoreCoordinatePrompts", "moveRecordedStep", "removeStep", "removeRecordedSteps", "undoRecordedRemoval", "report", "step"]);
 
 class Workbench {
     constructor(context) {
@@ -693,7 +697,9 @@ class Workbench {
         const message = error.code === "INVALID_AGENT_RESPONSE" ? this.text.invalidAgentResponse :
             this.text[error.code] || error.message;
         const owner = error.code==="DEVICE_OWNED" && error.details?.ownerSession;
-        return [error.code,message,typeof owner==="string" && /^[\w.-]{1,100}$/.test(owner) && owner].filter(Boolean).join(" · ");
+        const uncertain = this.state.recording && (error.dispatched || error.details?.dispatched) === "unknown";
+        return [error.code,message,typeof owner==="string" && /^[\w.-]{1,100}$/.test(owner) && owner,
+            uncertain && this.text.recordingCheckPhone].filter(Boolean).join(" · ");
     }
 
     async perform(action, { runtime = true } = {}) {
@@ -720,6 +726,7 @@ class Workbench {
             return this.state.error;
         } finally {
             this.runtimeOperation = false;
+            if (!this.state.recording) this.closeRecordingWorker();
             this.pendingAction = undefined;
             this.actionController = undefined;
             this.state.busy = false;
@@ -770,6 +777,9 @@ class Workbench {
             case "action": await this.act(message); break;
             case "startRecord": await this.startRecording(message); break;
             case "setRecordingMode": await this.setRecordingMode(message.stepFormat); break;
+            case "restoreCoordinatePrompts":
+                if (this.state.recording && this.state.draft) delete this.state.draft.autoCoordinates;
+                break;
             case "stopRecord": await this.stopRecording(); break;
             case "discardRecord": await this.discardRecording(); break;
             case "moveRecordedStep": case "removeStep": case "removeRecordedSteps": case "undoRecordedRemoval":
@@ -866,29 +876,39 @@ class Workbench {
                 if (!issue) return;
                 const screen = this.livePanel?.screenRevision;
                 const started = Date.now();
-                const approved = await this.confirmCoordinateStep(input,issue);
+                const approved = await this.confirmCoordinateStep(draft,input,issue);
                 if (this.lastScreenStepAt) this.lastScreenStepAt += Date.now() - started;
                 if (!approved) {
                     cancelled = true;
+                    // A skipped worker request leaves its provisional refs invalid.
+                    if (this.recordingWorker && !this.state.page && this.state.draft === draft &&
+                        issue !== "recordingIncompleteTree") await this.refreshInspector(isCurrent);
                     return;
                 }
                 if (!isCurrent() || this.state.device !== device || this.state.deviceDisconnected ||
                     this.state.draft !== draft || !this.recordingControls) throw new Error(this.text.liveChanged);
                 if (screen !== this.livePanel?.screenRevision) throw new Error(this.text.recordingScreenChanged);
+                if (approved === "remember") draft.autoCoordinates = true;
             }
             await this.sendCoordinateGesture(device,input,isCurrent,sessions);
         });
         return cancelled && !error ? {cancelled:true} : error;
     }
 
-    async confirmCoordinateStep(input, issue, onPhone = false) {
+    async confirmCoordinateStep(draft, input, issue, onPhone = false) {
+        // Consent covers only positional fallbacks, never raw text or Home.
+        const raw = input.kind === "typeText" || input.kind === "home";
+        if (!raw && draft.autoCoordinates) return "once";
         const t = this.text;
         const point = Number.isInteger(input.x) ? ` (${input.x}, ${input.y})` : "";
         const action = (t[input.kind] || "") + point;
-        const raw = input.kind === "typeText" || input.kind === "home";
         const choice = raw ? t.recordingRawOnce : t.recordingCoordinatesOnce;
-        const detail = onPhone ? t.recordingPhoneChoice : raw ? t.recordingRawChoice : t.recordingPreviewChoice;
-        return await vscode.window.showWarningMessage(t[issue], {modal:true,detail:action+"\n"+detail}, choice) === choice;
+        const detail = raw ? t.recordingRawChoice : (onPhone ? t.recordingPhoneChoice : t.recordingPreviewChoice) +
+            "\n" + t.recordingCoordinatesScope;
+        const choices = raw ? [choice] : [choice,t.recordingCoordinatesRemember];
+        const selected = await vscode.window.showWarningMessage(t[issue], {modal:true,detail:action+"\n"+detail}, ...choices);
+        if (selected === choice) return "once";
+        if (!raw && selected === t.recordingCoordinatesRemember) return "remember";
     }
 
     async sendCoordinateGesture(device,input,isCurrent,sessions) {
@@ -937,6 +957,32 @@ class Workbench {
         const direction = command === "scroll" ? scrollDirection(input) : undefined;
         if (!command) return "recordingGestureOnly";
         if (command === "scroll" && !direction) return "recordingScrollControl";
+        const worker = await this.readyRecordingWorker();
+        if (worker) {
+            const draft = this.state.draft;
+            const current = () => worker === this.recordingWorker && this.state.draft === draft &&
+                this.recordingControls && worker.device === this.state.device && isCurrent();
+            if (!current()) throw new Error(this.text.liveChanged);
+            this.state.page = this.state.liveImage = undefined;
+            let page, pick, started;
+            const fields = command === "scroll" ? {direction} : command === "fill" ? {text:input.text} : {};
+            const result = await worker.request(command, fields, observation => {
+                if (!current()) throw new Error(this.text.liveChanged);
+                page = pageView(observation,{elements:true});
+                pick = controlTarget(page,command,anchor || input);
+                if (pick.issue) return;
+                started = Date.now();
+                return {frameId:page.frameId,ref:pick.node.ref,locator:pick.locator};
+            });
+            if (result.skipped) {
+                if (!current()) throw new Error(this.text.liveChanged);
+                return pick?.issue || "recordingIncompleteTree";
+            }
+            if (result.action?.dispatched !== "acknowledged" || !result.observation || !pick?.node)
+                throw new Error(this.text.RECORDING_CONNECTION_LOST);
+            this.applyAction(result, started, page, command, pick.node, pick.locator, fields);
+            return;
+        }
         try {
             await this.observe(isCurrent);
         } catch (error) {
@@ -1060,7 +1106,40 @@ class Workbench {
         }
     }
 
+    openRecordingWorker() {
+        this.closeRecordingWorker();
+        const runtime = this.projectRuntime.portable;
+        // Only the bundled core shares the private worker protocol. Explicit CLI
+        // settings and project runtimes retain their selected executable.
+        if (!runtime?.src || runtime !== this.projectRuntime.configuration ||
+            path.relative(path.resolve(__dirname,"../dist/runtime"),runtime.src) !== "") return;
+        this.recordingWorker = new RecordingWorker({
+            python:runtime.python, hdcPath:projectHdc(this), stateDir:this.stateDir,
+            device:this.state.device, session:this.session,
+        });
+    }
+
+    closeRecordingWorker() {
+        this.recordingWorker?.close();
+        this.recordingWorker = undefined;
+    }
+
+    async readyRecordingWorker() {
+        const worker = this.recordingWorker;
+        if (!worker || worker.closed || !await worker.ready) return;
+        if (worker !== this.recordingWorker || worker.device !== this.state.device || worker.session !== this.session)
+            throw new Error(this.text.liveChanged);
+        return worker;
+    }
+
     async readPage(fullControls) {
+        if (fullControls && this.recordingWorker) {
+            const worker = await this.readyRecordingWorker();
+            if (worker) {
+                const result = await worker.request("start");
+                return pageView(result.observation,{elements:true});
+            }
+        }
         const result = await this.agent.call("start", {
             device: this.state.device, session: this.session, ...(fullControls ? controlTreeOptions : observationOptions),
         });
@@ -1132,8 +1211,18 @@ class Workbench {
         if (!page && command !== "back") throw new Error(this.text.invalidObservation);
         if (this.state.draft && !this.recordingControls) throw new Error(this.text.activeRecording);
         if (!["press", "fill", "scroll", "back"].includes(command)) return;
-        const node = command === "back" ? null : page.nodes.find(candidate => candidate.ref === ref);
+        let node = command === "back" ? null : page.nodes.find(candidate => candidate.ref === ref);
         if (command !== "back" && !node) throw new Error(this.text.chooseElement);
+        const content=node && page.elements && dialogContent(page.nodes);
+        if (content && !content.has(node)) throw new Error(this.text.chooseElement);
+        if (command==="press" && !locator && (this.state.tool==="inspect" ||
+            this.state.recording && !node.pressTarget && content) && !canPressDirect(page,node))
+            throw new Error(this.text.chooseElement);
+        if (this.state.recording && command==="press" && !locator && node.pressTarget) {
+            const target=buttonLabelTarget(page.nodes,node);
+            if (target.issue) throw new Error(this.text[target.issue]);
+            ({node,locator}=target);
+        }
         const selector = locator || node?.selector;
         if (this.state.recording && node && !selector) throw new Error(this.text.uniqueTarget);
         const input = {};
@@ -1148,6 +1237,10 @@ class Workbench {
         this.state.liveImage = undefined;
         const started = Date.now();
         const result = await this.agent.call(command, { ...input, ...this.pageOptions, session: this.session });
+        this.applyAction(result, started, page, command, node, selector, input);
+    }
+
+    applyAction(result, started, page, command, node, selector, input) {
         this.networks.mark(node?.id || node?.type || command,started,Date.now());
         this.state.page = pageView(result.observation,{elements:this.fullControlTree});
         const label = node?.editable ? node.id || node.type || node.label : node?.label;
@@ -1190,8 +1283,17 @@ class Workbench {
         const onPhone = automatic || location === "phone";
         const controls = stepFormat === "controls";
         this.state.tool = "recordings";
-        if (controls && !onPhone) await this.observe(undefined, true);
-        const initialPage = controls && onPhone ? await this.readPage(true).catch(() => undefined) : this.state.page;
+        this.openRecordingWorker();
+        let initialPage, retryInitial=false;
+        try {
+            if (controls && !onPhone) await this.observe(undefined, true);
+            initialPage = controls && onPhone ? await this.readPage(true).catch(error => {
+                retryInitial=transientLayout(error);
+            }) : this.state.page;
+        } catch (error) {
+            this.closeRecordingWorker();
+            throw error;
+        }
         this.state.deviceDisconnected = false;
         if (this.livePanel) this.livePanel.error = undefined;
         this.lastScreenStepAt = undefined;
@@ -1208,7 +1310,8 @@ class Workbench {
 
         this.state.page = undefined;
         this.state.liveImage = undefined;
-        const capture = this.capture = {page:initialPage,touches:0};
+        const capture = this.capture = {touches:0};
+        if (controls) acceptPhonePage(capture,initialPage,0);
         capture.ready = startRecorder({
             // UiTest cannot start reporting touch targets halfway through a recording.
             device: this.state.device, hdcPath: projectHdc(this), withControls: true,
@@ -1226,6 +1329,7 @@ class Workbench {
                     draft.phoneUnavailable = true;
                 } else {
                     this.state.recording = false;
+                    this.closeRecordingWorker();
                     this.state.mode = "workflow";
                     this.state.error = this.errorMessage(error);
                 }
@@ -1234,6 +1338,8 @@ class Workbench {
         });
         try {
             capture.handle = await capture.ready;
+            if (retryInitial && this.capture===capture && !capture.touches)
+                this.refreshPhoneRecordingPage(capture,draft,false);
         } catch (error) {
             if (this.capture === capture) this.capture = undefined;
             if (automatic) {
@@ -1242,6 +1348,7 @@ class Workbench {
                 return;
             }
             this.state.recording = false;
+            this.closeRecordingWorker();
             if (!draft.steps.length) this.state.draft = undefined;
             this.state.mode = draft.steps.length ? "workflow" : "recordings";
             throw error;
@@ -1252,9 +1359,7 @@ class Workbench {
         // The physical touch already happened. Resolve against its original tree and mode
         // immediately, even when a previous touch is still awaiting the user's decision.
         const elements = draft.stepFormat === "controls";
-        const {step:resolved,issue} = elements ? phoneControlStep(capture.page,step,control) : {step};
-        capture.touches++;
-        capture.page = undefined;
+        const {step:resolved,issue} = resolvePhoneStep(capture,step,control,elements);
         if (elements) this.refreshPhoneRecordingPage(capture,draft);
         if (!issue && !capture.pending) {
             draft.steps.push(resolved);
@@ -1262,7 +1367,11 @@ class Workbench {
             // Serialize decisions and any later confirmed steps in the original touch order.
             const pending = Promise.resolve(capture.pending).then(async () => {
                 if (this.capture !== capture || this.state.draft !== draft) return;
-                if (issue && !await this.confirmCoordinateStep(step.input,issue,true)) return;
+                if (issue) {
+                    const approved = await this.confirmCoordinateStep(draft,step.input,issue,true);
+                    if (!approved || this.capture !== capture || this.state.draft !== draft) return;
+                    if (approved === "remember") draft.autoCoordinates = true;
+                }
                 draft.steps.push(resolved);
             }).catch(error => {
                 this.state.error = this.errorMessage(error);
@@ -1285,6 +1394,7 @@ class Workbench {
             } catch (error) {
                 draft.end = [];
                 this.state.recording = false;
+                this.closeRecordingWorker();
                 this.state.mode = "workflow";
                 throw error;
             } finally {
@@ -1297,16 +1407,26 @@ class Workbench {
     closePhoneRecording(capture) {
         return capture.closing ??= Promise.resolve(capture.handle || capture.ready).then(async handle => {
             try { await handle.stop(); }
-            finally { await Promise.all([capture.refresh,capture.pending]); }
+            finally {
+                capture.stoppedAt=Date.now();
+                await Promise.all([capture.refresh,capture.pending]);
+            }
         });
     }
 
-    refreshPhoneRecordingPage(capture, draft) {
+    refreshPhoneRecordingPage(capture, draft, retry = true) {
         if (capture.refresh || capture.closing || draft.stepFormat !== "controls") return;
         const touches = capture.touches;
         // Skip promotion when another touch arrived during the tree read.
-        capture.refresh = this.readPage(true).catch(() => undefined).then(page => {
-            if (this.capture === capture && capture.touches === touches) capture.page = page;
+        capture.refresh = this.readPage(true).catch(error => {
+            capture.readFailed=true;
+            capture.evidence=undefined;
+            // Retry a transient malformed layout once, only while still observing the same page.
+            if (retry && this.capture===capture && capture.touches===touches && !capture.closing &&
+                draft.stepFormat==="controls" && transientLayout(error))
+                return this.readPage(true).catch(()=>undefined);
+        }).then(page => {
+            if (this.capture === capture) acceptPhonePage(capture,page,touches);
         }).finally(() => {
             capture.refresh = undefined;
             if (this.capture === capture && capture.touches !== touches) {
@@ -1321,7 +1441,14 @@ class Workbench {
         const capture = this.capture;
         let endPage = capture || draft.stepFormat !== "controls" ? undefined : this.state.page;
         try {
-            if (capture) await this.closePhoneRecording(capture);
+            if (capture) {
+                await this.closePhoneRecording(capture);
+                // A final touch emitted during drain invalidates capture.page. Only a
+                // verified frame captured after the monitor stopped can replace the final read.
+                const age=Date.now()-capture.pageAt;
+                if (capture.page?.complete && !capture.page.truncated && capture.page.capturedAt &&
+                    capture.pageAt>=capture.stoppedAt && age>=0 && age<=1000) endPage=capture.page;
+            }
             // Review and checks depend on the whole draft, not the last switch position.
             if (draft.start.length || draft.steps.some(step => step.command !== "deviceGesture")) draft.stepFormat = "controls";
             if (!endPage && draft.stepFormat === "controls" && draft.steps.length) {
@@ -1330,6 +1457,8 @@ class Workbench {
         } finally {
             this.capture = undefined;
             this.state.recording = false;
+            this.closeRecordingWorker();
+            delete draft.autoCoordinates;
             draft.end = draft.stepFormat === "controls" ? boundaryControls(endPage) : [];
             this.state.mode = "workflow";
         }
@@ -2180,6 +2309,7 @@ async function deactivate() {
     await activeWorkbench?.networks.close();
     await ai?.done;
     if (activeWorkbench?.capture) await activeWorkbench.stopRecording();
+    activeWorkbench?.closeRecordingWorker();
 }
 
 module.exports = { activate, deactivate };

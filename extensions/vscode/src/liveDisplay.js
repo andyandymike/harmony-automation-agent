@@ -1,7 +1,7 @@
 "use strict";
 
 const { execFile } = require("node:child_process");
-const { randomUUID } = require("node:crypto");
+const { createHash, randomUUID } = require("node:crypto");
 const { promisify } = require("node:util");
 const { hdcExecutable } = require("./deviceRecorder");
 
@@ -43,6 +43,7 @@ function frameReader(capture, prefetch) {
     let timer;
     let sequence = 0;
     let latest = 0;
+    let previous;
     let lastStart = 0;
 
     function cancelTimer() {
@@ -68,6 +69,7 @@ function frameReader(capture, prefetch) {
         if (job.sequence > latest) {
             if (frame) {
                 latest = job.sequence;
+                if (!closed) previous = frame;
                 complete(frame);
             } else if (!jobs.size) {
                 complete(undefined, error);
@@ -95,7 +97,9 @@ function frameReader(capture, prefetch) {
         for (const current of jobs) current.overlapped = true;
         jobs.add(job);
         lastStart = performance.now();
-        job.done = capture().then(frame => finished(job, frame), error => finished(job, undefined, error));
+        // Each overlapping read must retain the exact JPEG it compared against,
+        // even if another capture completes while its shell is still running.
+        job.done = capture(previous).then(frame => finished(job, frame), error => finished(job, undefined, error));
         schedule();
     }
 
@@ -107,7 +111,7 @@ function frameReader(capture, prefetch) {
         nextFrame({ discardBuffered = false } = {}) {
             if (closed) return Promise.reject(captureError());
             if (waiting) return waiting.promise;
-            if (discardBuffered) ready = undefined;
+            if (discardBuffered) ready = previous = undefined;
             if (ready) {
                 const frame = ready;
                 ready = undefined;
@@ -121,7 +125,7 @@ function frameReader(capture, prefetch) {
         drain,
         close() {
             closed = true;
-            ready = undefined;
+            ready = previous = undefined;
             cancelTimer();
             return drain();
         },
@@ -131,11 +135,17 @@ function frameReader(capture, prefetch) {
 async function openLiveDisplay({ device, hdcPath, prefetch = false }) {
     if (!device) throw Object.assign(new Error("Select a device."), { code: "DEVICE_REQUIRED" });
     const executable = hdcExecutable(hdcPath);
-    async function capture() {
+    async function capture(previous) {
         // HDC's shell channel truncates binary data at NUL. Every capture
         // owns its temporary file so overlapping commands clean up independently.
         const file = "/data/local/tmp/ha-live-" + randomUUID() + ".jpeg";
-        const command = `umask 077; trap 'rm -f ${file}' EXIT; snapshot_display -f ${file} >/dev/null && base64 ${file}`;
+        // Always take a fresh screenshot. If sha256sum is missing or the
+        // content changed, send the full image in this same shell invocation.
+        const digest = previous && createHash("sha256").update(previous.data).digest("hex");
+        const send = digest ?
+            `{ hash=$(sha256sum ${file} 2>/dev/null) && [ "\${hash%% *}" = "${digest}" ] && echo HA_SAME || base64 ${file}; }` :
+            `base64 ${file}`;
+        const command = `umask 077; trap 'rm -f ${file}' EXIT; snapshot_display -f ${file} >/dev/null && ${send}`;
         let stdout;
         try {
             ({ stdout } = await exec(executable, ["-t", device, "shell", command], {
@@ -147,6 +157,7 @@ async function openLiveDisplay({ device, hdcPath, prefetch = false }) {
             }
             throw captureError();
         }
+        if (previous && /^HA_SAME\r?\n$/.test(stdout)) return previous;
         const data = Buffer.from(stdout, "base64");
         return { data, mime: "image/jpeg", ...jpegSize(data) };
     }

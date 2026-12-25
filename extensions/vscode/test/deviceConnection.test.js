@@ -101,6 +101,44 @@ test("live preview", async t => {
     });
     await t.test("a pending tap finishes in its original mode and cancellation is not reported as a sent gesture",
         context => checkGestureBoundary(context, preview));
+    await t.test("only a painted image can be reused and a lost canvas requests a new frame",async context=>{
+        const {nodes,messages,update,receive}=preview;
+        messages.length=0;
+        let decodes=0;
+        global.createImageBitmap=async()=>{ decodes++;return {width:100,height:200,close(){}}; };
+        context.after(()=>{ delete global.createImageBitmap; });
+        const state={connected:true,device:"A",devices:["A"],streaming:true,epoch:17};
+        const first={type:"frame",epoch:17,geometry:1,width:100,height:200,imageId:1};
+        const next={channel:"live",type:"nextFrame",epoch:17};
+        update("en",state);
+        assert.deepEqual(messages.pop(),next);
+        receive(first);
+        await new Promise(setImmediate);
+        assert.deepEqual(messages.pop(),{...next,drawnImage:1});
+        receive({type:"frame",epoch:17,geometry:1,imageId:1,unchanged:true});
+        assert.deepEqual(messages.pop(),{...next,drawnImage:1});
+        assert.equal(decodes,1);
+        assert.equal(nodes.home.disabled,false);
+        receive({type:"frame",epoch:17,geometry:1,imageId:2,unchanged:true});
+        assert.deepEqual(messages.pop(),next);
+        assert.equal(nodes.home.disabled,true);
+        receive({...first,imageId:3});
+        await new Promise(setImmediate);
+        assert.equal(decodes,2);
+        assert.deepEqual(messages.pop(),{...next,drawnImage:3});
+        nodes.screen.handlers.contextlost();
+        assert.ok(nodes.home.disabled);
+        receive({type:"frame",epoch:17,geometry:1,imageId:3,unchanged:true});
+        assert.equal(messages.length,0);
+        nodes.screen.handlers.contextrestored();
+        assert.deepEqual(messages.pop(),next);
+        receive({...first,imageId:4});
+        await new Promise(setImmediate);
+        assert.equal(nodes.home.disabled,false);
+        assert.deepEqual(messages.pop(),{...next,drawnImage:4});
+        update("en",{...state,epoch:18});
+        assert.deepEqual(messages.pop(),{...next,epoch:18});
+    });
 });
 
 async function checkRecovery({nodes, messages, update, picker}) {
@@ -174,15 +212,33 @@ async function checkRecordingModes({nodes, messages, update}) {
         assert.equal(coordinates.textContent,t.recordFormatCoordinates);
         assert.equal(controls["aria-pressed"],"true");
         assert.deepEqual(await click(nodes.record),{type:"startRecord",stepFormat:"controls"});
+        const source=nodes["record-source"];
+        assert.ok(!source.hidden && !source.disabled);
+        assert.equal(nodes["record-source-preview"].textContent,t.recordFastPreview);
+        source.value="preview";
+        assert.deepEqual(await click(nodes.record),{type:"startRecord",stepFormat:"controls",location:"preview"});
+        source.value="auto";
+        const fallback = nodes["coordinate-fallback"], restore=nodes["restore-coordinate-prompts"];
+        assert.ok(fallback.hidden);
         for (const draftLocation of ["auto","preview","phone"]) {
             const recording = {recording:true,draftLocation,draftFormat:"controls"};
+            show({...recording,autoCoordinates:true});
+            assert.ok(!fallback.hidden && !restore.disabled);
+            assert.equal(controls["aria-pressed"],"true");
+            assert.equal(controls.title,t.recordAutoCoordinates);
+            assert.equal(restore.textContent,t.recordRestorePrompts);
+            assert.deepEqual(await click(restore),{type:"restoreCoordinatePrompts"});
             show({...recording,busy:true});
+            assert.ok(source.hidden);
             assert.ok(controls.disabled && coordinates.disabled);
             show(recording);
+            assert.ok(fallback.hidden);
+            assert.equal(controls.title,t.recordElementsHelp);
             assert.equal(nodes["recording-mode"].hidden,false);
             assert.deepEqual(await click(coordinates),{type:"setRecordingMode",stepFormat:"coordinates"});
             assert.ok(controls.disabled && coordinates.disabled);
-            show({...recording,draftFormat:"coordinates"});
+            show({...recording,draftFormat:"coordinates",autoCoordinates:true});
+            assert.ok(fallback.hidden);
             assert.equal(coordinates["aria-pressed"],"true");
             assert.deepEqual(await click(controls),{type:"setRecordingMode",stepFormat:"controls"});
         }

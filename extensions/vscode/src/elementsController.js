@@ -1,8 +1,10 @@
 "use strict";
 
 const { randomUUID } = require("node:crypto");
+const { isDeepStrictEqual } = require("node:util");
 const { pageView } = require("./model");
 const { parseLocator, selectNodes, watchFor } = require("../media/elementsLocator");
+const { indirectPress, canPressDirect } = require("../media/pressTarget");
 const properties = ["text","visible","enabled","checked","selected","focused"];
 const phoneReady = state => state.device && !state.deviceDisconnected && (!state.devices || state.devices.includes(state.device));
 
@@ -170,7 +172,11 @@ class ElementsController {
             }
             return;
         }
-        if (!node.pressable) throw new Error(b.text.chooseElement);
+        if (message.sourceRef!==undefined) {
+            const source=page.nodes.find(item=>item.ref===message.sourceRef);
+            const target=indirectPress(page,source);
+            if (!target || target.node!==node || !isDeepStrictEqual(target.locator,locator)) throw new Error(b.text.chooseElement);
+        } else if (!canPressDirect(page,node)) throw new Error(b.text.chooseElement);
         view.steps.push({command:"press",input:{target:locator}});
         await b.context.workspaceState.update("elements.steps",view.steps);
         view.removedSteps=undefined;

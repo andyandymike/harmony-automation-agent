@@ -52,6 +52,7 @@ class LiveDevicePanel {
             device: this.device, devices: state.devices, connected, picking, casePicking, tool: state.tool, busy: Boolean(state.busy),
             caseEditing: Boolean(state.caseReview), caseExploration, focusPreview: Boolean(this.focusPreview),
             recording: Boolean(state.recording), draftLocation: state.draft?.location, draftFormat: state.draft?.stepFormat,
+            autoCoordinates: Boolean(state.recording && state.draft?.autoCoordinates),
             phoneRecordingUnavailable: Boolean(state.draft?.phoneUnavailable),
             steps: state.draft?.steps.length, language, text,
             aiProvider: this.workbench.aiProvider, copilotModel: this.workbench.copilotModel, activeCopilotModel:this.workbench.activeCopilotModel,
@@ -123,7 +124,7 @@ class LiveDevicePanel {
                 await this.changeConnection(message);
                 break;
             case "nextFrame":
-                if (this.feed && this.feed.epoch === message.epoch) await this.frame(this.feed);
+                if (this.feed && this.feed.epoch === message.epoch) await this.frame(this.feed, message.drawnImage);
                 break;
             case "decodeError":
                 if (this.feed && this.feed.epoch === message.epoch) {
@@ -191,13 +192,13 @@ class LiveDevicePanel {
         void this.frame(feed);
     }
 
-    frame(feed) {
+    frame(feed, drawnImage) {
         if (this.feed !== feed || this.picking) return;
         if (this.holdFrames || (feed.reading && feed.readingEpoch !== feed.epoch)) {
             this.requestedFrame = feed;
         } else if (!feed.reading) {
             feed.readingEpoch = feed.epoch;
-            feed.reading = this.readFrame(feed, feed.epoch).finally(() => {
+            feed.reading = this.readFrame(feed, feed.epoch, drawnImage).finally(() => {
                 feed.reading = undefined;
                 this.flushFrameRequest();
             });
@@ -205,7 +206,7 @@ class LiveDevicePanel {
         return feed.reading;
     }
 
-    async readFrame(feed, epoch) {
+    async readFrame(feed, epoch, drawnImage) {
         const current = () => this.feed === feed && feed.epoch === epoch && !this.picking;
         try {
             if (!feed.opening) {
@@ -226,7 +227,8 @@ class LiveDevicePanel {
             if (!current()) return;
             // Fresh frames are still required for touch. Compare their content so
             // an unchanged live screen can keep its paired inspector snapshot.
-            if (!this.latestScreen?.equals(data)) {
+            const identical = this.latestScreen?.equals(data);
+            if (!identical) {
                 this.latestScreen = data;
                 this.screenRevision = Symbol();
             }
@@ -234,8 +236,15 @@ class LiveDevicePanel {
                 feed.geometry++;
                 feed.width = width;
                 feed.height = height;
+            } else if (identical && feed.imageId && feed.imageId === drawnImage) {
+                // Only an acknowledgement from the canvas in this epoch
+                // permits an empty response. Missing acknowledgements resync.
+                void this.panel.webview.postMessage({type:"frame", epoch, geometry:feed.geometry,
+                    imageId:feed.imageId, unchanged:true});
+                return;
             }
-            void this.panel.webview.postMessage({ type: "frame", epoch, geometry: feed.geometry,
+            feed.imageId = (feed.imageId || 0) + 1;
+            void this.panel.webview.postMessage({ type: "frame", epoch, geometry: feed.geometry, imageId:feed.imageId,
                 width, height, mime, data: data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) });
         } catch (error) {
             if (!current()) return;

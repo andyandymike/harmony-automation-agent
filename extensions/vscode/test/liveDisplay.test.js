@@ -3,6 +3,8 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const childProcess = require("node:child_process");
+const { createHash } = require("node:crypto");
+const { LiveDevicePanel } = require("../src/liveDevicePanel");
 const { jpegSize } = require("../src/liveDisplay");
 
 // A SOF header following an APP marker, with a 1128 x 2444 frame.
@@ -21,6 +23,7 @@ function mockDisplay(t) {
         calls.push({
             bin, args,
             complete: (image = jpeg) => callback(null, {stdout: image.toString("base64")}),
+            reply: stdout => callback(null, {stdout}),
             fail: () => callback(new Error("Display service refused concurrent capture")),
         });
     };
@@ -125,4 +128,110 @@ test("a resumed preview can skip a JPEG buffered before pausing", async t => {
     calls[2].complete();
     assert.deepEqual((await fresh).data,jpeg);
     await display.close();
+});
+
+test("static screen checks capture a fresh JPEG, accept only a complete receipt and reset on resume", async t=>{
+    const {calls,open}=mockDisplay(t);
+    const display=await open();
+    t.after(()=>display.close());
+    const first=display.nextFrame();
+    assert.doesNotMatch(calls[0].args[3],/sha256sum/);
+    calls[0].complete();
+    const image=await first;
+    const same=display.nextFrame();
+    const cmd=calls[1].args[3];
+    assert.match(cmd,/snapshot_display.*&& .*sha256sum.*\|\| base64/);
+    assert.ok(cmd.includes(createHash("sha256").update(jpeg).digest("hex")));
+    calls[1].reply("HA_SAME\r\n");
+    assert.equal(await same,image);
+    const changed=display.nextFrame();
+    const rotated=Buffer.from(jpeg);
+    rotated.writeUInt16BE(700,15);
+    calls[2].complete(rotated);
+    assert.equal((await changed).width,700);
+    const truncated=display.nextFrame();
+    calls[3].reply("HA_SAME");
+    await assert.rejects(truncated,{code:"LIVE_CAPTURE_FAILED"});
+    const resumed=display.nextFrame({discardBuffered:true});
+    assert.doesNotMatch(calls[4].args[3],/sha256sum/);
+    calls[4].reply("HA_SAME\n");
+    await assert.rejects(resumed,{code:"LIVE_CAPTURE_FAILED"});
+});
+
+test("overlapping short replies refer to the precise image compared at dispatch, including A-to-B-to-A", async t=>{
+    const {calls,open}=mockDisplay(t);
+    const advance=mockClock(t);
+    const display=await open({prefetch:true});
+    t.after(()=>display.close());
+    const first=display.nextFrame();
+    calls[0].complete();
+    const a=await first;
+    const b=Buffer.from(jpeg);
+    b.writeUInt16BE(700,15);
+    const next=display.nextFrame();
+    advance(300);
+    calls[1].complete(b);
+    assert.deepEqual((await next).data,b);
+    const restored=display.nextFrame();
+    calls[2].reply("HA_SAME\n");
+    assert.equal(await restored,a);
+    const third=display.nextFrame();
+    advance(300);
+    calls[4].complete(b);
+    assert.deepEqual((await third).data,b);
+    calls[3].reply("HA_SAME\n");
+    await display.drain();
+    const last=display.nextFrame();
+    assert.ok(calls[5].args[3].includes(createHash("sha256").update(b).digest("hex")));
+    calls[5].reply("HA_SAME\n");
+    assert.deepEqual((await last).data,b);
+});
+
+test("the host skips pixels only after this canvas acknowledges the same image in the current epoch", async t=>{
+    const messages=[];
+    const workbench={state:{device:"mock",devices:["mock"],aiResults:{}},errorMessage:e=>e.message};
+    const panel=new LiveDevicePanel(workbench,{visible:true,webview:{postMessage:m=>messages.push(m)}});
+    t.after(()=>panel.stop());
+    let data=jpeg;
+    const display={nextFrame:async()=>({data,mime:"image/jpeg",...jpegSize(data)}), drain:async()=>{}, close:async()=>{}};
+    panel.ready=true;
+    panel.sync();
+    panel.feed.opening=Promise.resolve(display);
+    const read=async drawnImage=>{
+        await panel.receive({type:"nextFrame",epoch:panel.epoch,drawnImage});
+        const reply=messages.at(-1);
+        assert.equal(reply.type,"frame");
+        return reply;
+    };
+    const first=await read();
+    const revision=panel.screenRevision;
+    assert.ok(first.data && first.imageId);
+    const same=await read(first.imageId);
+    assert.equal(same.unchanged,true);
+    assert.equal(same.data,undefined);
+    assert.equal(panel.screenRevision,revision);
+    const full=await read();
+    assert.ok(full.data);
+    const missed=await read(first.imageId);
+    assert.ok(missed.data);
+    data=Buffer.from(jpeg);
+    data[6]=15;
+    const changed=await read(missed.imageId);
+    assert.ok(changed.data);
+    assert.equal(changed.geometry,first.geometry);
+    assert.notEqual(panel.screenRevision,revision);
+    workbench.state.tool="inspect";
+    workbench.state.elements={picking:true};
+    panel.sync();
+    workbench.state.elements.picking=false;
+    panel.sync();
+    const fresh=await read(changed.imageId);
+    assert.notEqual(fresh.epoch,first.epoch);
+    assert.ok(fresh.data);
+    workbench.state.deviceDisconnected=true;
+    panel.sync();
+    workbench.state.deviceDisconnected=false;
+    panel.sync();
+    panel.feed.opening=Promise.resolve(display);
+    assert.ok((await read(fresh.imageId)).data);
 });

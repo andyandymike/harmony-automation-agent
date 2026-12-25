@@ -14,6 +14,7 @@ const textForm = byId("phone-text-form");
 const textField = byId("phone-text");
 const sendText = byId("phone-text-send");
 const modeButtons = {controls: byId("record-controls-mode"), coordinates: byId("record-coordinates-mode")};
+const recordSource = byId("record-source");
 let nextRecordingFormat = "controls";
 let changingMode = false;
 let state;
@@ -103,6 +104,8 @@ function status() {
     const record = byId("record");
     record.hidden = !(state.recording || canOfferRecording());
     record.disabled = Boolean(changingMode || state.busy || (!state.recording && !state.connected));
+    recordSource.hidden = record.hidden || state.recording || Boolean(state.casePicking);
+    recordSource.disabled = record.disabled || Boolean(sending);
     byId("recording-mode").hidden = record.hidden || Boolean(state.casePicking);
     const format = state.recording ? state.draftFormat : nextRecordingFormat;
     for (const [name, button] of Object.entries(modeButtons)) {
@@ -117,6 +120,8 @@ function status() {
     notice.textContent = state.phoneRecordingUnavailable ? t.recordPreviewOnly :
         state.draftLocation === "auto" ? t.recordFirstAction : "";
     notice.hidden = !state.recording || !notice.textContent || state.casePicking;
+    byId("coordinate-fallback").hidden = !state.recording || !state.autoCoordinates || format !== "controls" || state.casePicking;
+    byId("restore-coordinate-prompts").disabled = modeButtons.controls.disabled;
     byId("preview-actions").hidden = state.casePicking;
     const reconnect = connectionAction()==="reconnect";
     connection.disabled = !state.connected || state.busy || ((state.recording || state.captureActive) && !reconnect);
@@ -139,10 +144,28 @@ function feedback(message, failure = false) {
     line.hidden = !message;
 }
 
+let canvasLost = false;
+function clearFrame() {
+    frame = undefined;
+    gestures.cancel();
+    if (state) status();
+}
+
+// Losing the canvas erases its pixels, even if the phone has not changed.
+screenCanvas.addEventListener("contextlost", () => {
+    canvasLost = true;
+    clearFrame();
+});
+screenCanvas.addEventListener("contextrestored", () => {
+    canvasLost = false;
+    if (state) request();
+});
+
 function request() {
-    if (!state.streaming || requestPending) return;
+    if (!state.streaming || requestPending || canvasLost) return;
     requestPending = true;
-    postLive({ type: "nextFrame", epoch: state.epoch });
+    const drawnImage = frame?.epoch === state.epoch && frame?.imageId;
+    postLive({ type: "nextFrame", epoch: state.epoch, ...(drawnImage && {drawnImage}) });
 }
 
 function update(message) {
@@ -170,8 +193,15 @@ function update(message) {
     state = message;
     const t = state.text;
     byId("recording-mode-label").textContent = t.recordingMode;
+    if (switchedDevice) recordSource.value = "auto";
+    recordSource.setAttribute("aria-label",t.recordSource);
+    recordSource.title = t.recordSourceHelp;
+    byId("record-source-auto").textContent = t.recordAutoSource;
+    byId("record-source-preview").textContent = t.recordFastPreview;
     modeButtons.controls.textContent = t.recordFormatControls;
-    modeButtons.controls.title = t.recordElementsHelp;
+    modeButtons.controls.title = state.autoCoordinates ? t.recordAutoCoordinates : t.recordElementsHelp;
+    byId("coordinate-fallback-label").textContent = t.recordAutoCoordinates;
+    byId("restore-coordinate-prompts").textContent = t.recordRestorePrompts;
     modeButtons.coordinates.textContent = t.recordFormatCoordinates;
     modeButtons.coordinates.title = t.recordCoordinatesHelp;
     byId("live-title").textContent = t.stationPreview;
@@ -194,9 +224,18 @@ function update(message) {
 
 async function draw(message) {
     if (!state?.streaming || state.epoch !== message.epoch) return;
+    if (canvasLost) { requestPending = false; return; }
+    if (message.unchanged) {
+        if (!message.imageId || frame?.epoch !== state.epoch || frame.geometry !== message.geometry ||
+            frame.imageId !== message.imageId) clearFrame();
+        requestPending = false;
+        request();
+        return;
+    }
     try {
         const bitmap = await createImageBitmap(new Blob([message.data], { type: message.mime }));
         if (!state.streaming || state.epoch !== message.epoch) { bitmap.close(); return; }
+        if (canvasLost) { bitmap.close(); requestPending = false; return; }
         if (screenCanvas.width !== bitmap.width || screenCanvas.height !== bitmap.height) {
             screenCanvas.width = bitmap.width;
             screenCanvas.height = bitmap.height;
@@ -208,7 +247,7 @@ async function draw(message) {
             gestures.cancel();
             lastTap = undefined;
         }
-        frame = { epoch: message.epoch, geometry: message.geometry, width: message.width, height: message.height };
+        frame = { epoch: message.epoch, geometry: message.geometry, width: message.width, height: message.height, imageId:message.imageId };
         if (geometryChanged) status();
         requestPending = false;
         request();
@@ -330,11 +369,19 @@ for (const [stepFormat, button] of Object.entries(modeButtons)) {
         }
     });
 }
+byId("restore-coordinate-prompts").addEventListener("click", () => void afterGestures(() => {
+    if (!state.recording || !state.autoCoordinates || modeButtons.controls.disabled) return;
+    gestures.cancel();
+    changingMode = true;
+    status();
+    vscode.postMessage({ type:"restoreCoordinatePrompts" });
+}));
 byId("record").addEventListener("click", () => void afterGestures(() => {
     if (state.recording) {
         postLive({ type: "stopRecord" });
     } else if (canOfferRecording()) {
-        vscode.postMessage({ type: "startRecord", stepFormat: nextRecordingFormat });
+        vscode.postMessage({ type: "startRecord", stepFormat: nextRecordingFormat,
+            ...(recordSource.value==="preview" && {location:"preview"}) });
     }
 }));
 postLive({ type: "ready" });

@@ -4,6 +4,8 @@ const assert=require("node:assert/strict");
 const test=require("node:test");
 const {pageView}=require("../src/model");
 const {ElementsController}=require("../src/elementsController");
+const {canPressDirect,indirectPress}=require("../media/pressTarget");
+const {selectNodes}=require("../media/elementsLocator");
 const posted=[];
 
 function fixture(frameId="first") {
@@ -13,6 +15,26 @@ function fixture(frameId="first") {
     }));
     const page=pageView({frameId,nodes,quality:{complete:true}},{elements:true});
     return {tool:"inspect",device:"fixture",devices:["fixture"],page,elements:{picking:false,watches:[],steps:[]}};
+}
+
+function nestedControls(frameId="a",extras=[]) {
+    const bounds=(left,top,right,bottom)=>({left,top,right,bottom});
+    const nodes=[
+        {ref:"row",type:"Row",id:"choice",clickable:true,checkable:true,checked:false,bounds:bounds(0,0,200,40)},
+        {ref:"icon",parent:"row",type:"Image",id:"mark",bounds:bounds(0,0,40,40)},
+        {ref:"caption",parent:"row",type:"Text",id:"choice",text:"Option",bounds:bounds(50,0,200,40)},
+        {ref:"main",type:"Button",clickable:true,bounds:bounds(0,60,200,120)},
+        {ref:"wrapper",parent:"main",type:"Stack",bounds:bounds(50,70,150,110)},
+        {ref:"label",parent:"wrapper",type:"Text",text:"Proceed",bounds:bounds(60,80,140,100)},
+        {ref:"other",type:"Button",clickable:true,id:"cancel",bounds:bounds(0,130,200,190)},
+        ...extras,
+    ].map(n=>({bundleName:"demo",enabled:true,visible:true,...n,ref:n.ref+frameId,parent:n.parent && n.parent+frameId}));
+    return pageView({frameId,nodes,quality:{complete:true}},{elements:true});
+}
+
+function stepHost(state) {
+    return new ElementsController({state,context:{workspaceState:{get:()=>[],update:async()=>{}}},
+        text:{chooseElement:"invalid press",uniqueTarget:"not unique",stalePage:"stale"}},{});
 }
 
 async function webview(t,state) {
@@ -100,6 +122,111 @@ test("observable properties have a single accessible watch toggle and never post
         ui.elementClick({dataset:{el:"undoUnwatch",id:"restore-id"}});
         assert.equal(posted.pop().type,"elementUndoUnwatch");
     }
+});
+
+test("the inspector and its menu press the owner while copying and watching the original descendant",async t=>{
+    const state=fixture();
+    state.page=nestedControls();
+    const host=stepHost(state);
+    const {ui,click,change,update,get}=await webview(t,state);
+    const [row,icon,caption,main,,label]=state.page.nodes;
+    const scoped={bundleName:"demo",type:"Text",text:"Proceed",within:{bundleName:"demo",type:"Button",clickable:true}};
+    const next=nestedControls("b");
+    for (const [source,expected] of [[icon,row.selector],[caption,row.selector],[label,scoped],[main,scoped]]) {
+        const markup=ui.elementControls(source);
+        assert.match(markup,/加入点按步骤 · (choice|Proceed)/);
+        if (source===main) {
+            assert.match(markup,/2 个匹配/);
+            assert.doesNotMatch(markup,/data-el="watch"/);
+        } else {
+            click("copy");
+            assert.deepEqual(posted.pop().locator,source.selector);
+            click("watch");
+            const watch=posted.pop();
+            await host.handle(watch);
+            assert.deepEqual(host.view.watches.at(-1).locator,source.selector);
+            assert.equal(ui.rebindElement(next).ref,source.ref.slice(0,-1)+"b");
+        }
+        click("step");
+        const request=posted.pop();
+        assert.deepEqual(request,{type:"elementStep",frameId:"a",sourceRef:source.ref,locator:expected});
+        ui.elementMenuItems(source.ref).at(-1).run();
+        assert.deepEqual(posted.pop(),request);
+        await host.handle(request);
+        const step=host.view.steps.at(-1);
+        assert.deepEqual(step,{command:"press",input:{target:expected}});
+        assert.equal(selectNodes(next.nodes,step.input.target).length,1);
+        await assert.rejects(host.handle({...request,sourceRef:"othera"}),/invalid press/);
+    }
+    for (const locator of ["{",'{"id":"missing"}','{"type":"Button"}']) {
+        change("el-locator",locator);
+        assert.doesNotMatch(get("el-observable").innerHTML,/data-el="step"/);
+        click("step");
+    }
+    assert.equal(posted.length,0);
+    update(state,"en");
+    assert.match(ui.elementControls(icon),/Add press step · choice/);
+    const menu=ui.elementMenuItems(icon.ref);
+    update({...state,page:next});
+    menu.at(-1).run();
+    assert.equal(posted.length,0);
+});
+
+test("unique locators cannot add a press through an obstruction or cross interaction boundaries",async t=>{
+    const state=fixture();
+    const overlay={ref:"overlay",type:"Button",clickable:true,id:"floating",bounds:{left:90,top:10,right:110,bottom:30}};
+    state.page=nestedControls("a",[overlay]);
+    const host=stepHost(state);
+    const {ui,click}=await webview(t,state);
+    const [row,icon]=state.page.nodes;
+    assert.equal(canPressDirect(state.page,row),false);
+    assert.equal(indirectPress(state.page,icon),undefined);
+    for (const node of [row,icon]) {
+        assert.doesNotMatch(ui.elementControls(node),/data-el="step"/);
+        assert.equal(ui.elementMenuItems(node.ref).length,1);
+        click("step");
+        await assert.rejects(host.handle({type:"elementStep",frameId:"a",locator:row.selector,
+            ...(node===icon && {sourceRef:icon.ref})}),/invalid press/);
+    }
+    assert.equal(posted.length,0);
+    const page=nestedControls();
+    for (const change of [{enabled:false},{displayId:"other"},{hostWindowId:"other"}]) {
+        const altered=structuredClone(page);
+        Object.assign(altered.nodes[1].attributes,change);
+        assert.equal(indirectPress(altered,altered.nodes[1]),undefined);
+    }
+    const blocked=nestedControls("a",[{...overlay,bounds:{left:90,top:80,right:110,bottom:100}}]);
+    assert.equal(indirectPress(blocked,blocked.nodes[5]),undefined);
+    page.complete=false;
+    assert.equal(indirectPress(page,page.nodes[1]),undefined);
+    assert.equal(canPressDirect(page,page.nodes[0]),false);
+    const legacy=fixture().page;
+    legacy.complete=false;
+    assert.equal(canPressDirect(legacy,legacy.nodes[0]),true);
+});
+
+test("a modal blocks presses from the underlying tree and its scoped label even with a unique locator",async t=>{
+    const state=fixture();
+    state.page=nestedControls("a",[
+        {ref:"legacy",type:"Button",id:"legacy",clickable:true},
+        {ref:"modal",type:"Dialog",clickable:true,bounds:{left:0,top:0,right:200,bottom:200}},
+        {ref:"dismiss",type:"Button",parent:"modal",id:"dismiss",clickable:true,
+            bounds:{left:40,top:60,right:160,bottom:120}},
+    ]);
+    const host=stepHost(state),{ui,click}=await webview(t,state);
+    const [row,icon,,main,,label,,legacy,modal,dismiss]=state.page.nodes;
+    for (const node of [row,icon,main,label,legacy,modal]) {
+        assert.equal(canPressDirect(state.page,node),false);
+        assert.doesNotMatch(ui.elementControls(node),/data-el="step"/);
+        click("step");
+    }
+    assert.equal(posted.length,0);
+    await assert.rejects(host.handle({type:"elementStep",frameId:"a",sourceRef:label.ref,locator:label.selector}),/invalid press/);
+    assert.equal(canPressDirect(state.page,dismiss),true);
+    assert.match(ui.elementControls(dismiss),/data-el="step"/);
+    click("step");
+    await host.handle(posted.pop());
+    assert.deepEqual(host.view.steps,[{command:"press",input:{target:dismiss.selector}}]);
 });
 
 test("watch sampling pauses during input and resumes without losing a verified custom locator",async t=>{

@@ -242,8 +242,14 @@ if [ -e "$legacy" ]; then mv "$legacy" "$own/legacy" || exit 1; fi
 uitest uiRecord record -W ${withControls ? "true" : "false"} -c false > "$own/log" 2>&1 &
 native=$!
 sent=0
+bytes=0
 drain() {
     [ -f "$saved" ] || return 0
+    # Check the file length before counting lines. A partial trailing row
+    # must stay buffered until its newline arrives, including at shutdown.
+    size=$(wc -c < "$saved") || return 1
+    if [ "$size" -eq "$bytes" ]; then return 0; fi
+    bytes=$size
     count=$(wc -l < "$saved") || return 1
     if [ "$count" -gt "$sent" ]; then
         sed -n "$((sent+1)),$count"p "$saved" || return 1
@@ -264,7 +270,7 @@ while [ -d "/proc/$native" ]; do
     if [ -e "$own/alive" ]; then rm -f "$own/alive"; missed=0; fi
     missed=$((missed+1))
     # A disconnected HDC client need not terminate the remote shell.
-    if [ "$missed" -ge 100 ]; then exit 1; fi
+    if [ "$missed" -ge 300 ]; then exit 1; fi
     if [ -e "$own/stop" ]; then
         # UiTest defers a single tap while distinguishing a double tap.
         sleep 0.7
@@ -275,7 +281,7 @@ while [ -d "/proc/$native" ]; do
         echo HA_DONE
         exit 0
     fi
-    sleep 0.3
+    sleep 0.1
 done
 drain
 echo HA_EXITED

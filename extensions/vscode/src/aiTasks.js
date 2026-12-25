@@ -2,6 +2,9 @@
 
 const { randomUUID } = require("node:crypto");
 const { pageView, runView } = require("./model");
+const { boundaryControls } = require("./controlRecording");
+const { canPressDirect, indirectPress } = require("../media/pressTarget");
+const { ancestors, dialogContent } = require("../media/elementsLocator");
 const { pageCue, stepEvidence } = require("./casePresentation");
 const { httpReceiptText } = require("./aiEvidence");
 const { timeRange } = require("./networkController");
@@ -23,15 +26,33 @@ function clip(value, max = 180) {
     return typeof value === "string" && value.length > max ? value.slice(0, max) + "…" : value;
 }
 
+// A partial projection cannot prove button ownership or selector uniqueness.
+// Keep model node numbers and live refs separate from replay locators.
+function taskPage(page) {
+    return pageView(page, { elements: page.quality?.complete === true && !page.quality.truncated });
+}
+
+function taskBoundaries(page) {
+    const controls = boundaryControls(taskPage(page));
+    const modal = dialogContent(page.nodes);
+    if (!modal) return controls;
+    const refs = new Set([...modal].map(n => n.ref));
+    return controls.filter(n => refs.has(n.ref));
+}
+
 // The model sees small, frame-local numbers. Native references stay with the host.
 function pageFacts(observation) {
     const nodes = observation?.nodes;
     if (!Array.isArray(nodes)) throw new Error("The device did not return a UI observation.");
-    const visible = nodes.filter(n => n.visible !== false);
-    const numbers = new Map(visible.map((n, i) => [n.ref, i + 1]));
+    const modal = dialogContent(nodes);
+    // Do not renumber a dialog option into a covered control's previous slot.
+    const visible = nodes.filter(n => n.visible !== false).map(n => !modal || modal.has(n) ? n : undefined);
+    const numbers = new Map();
+    visible.forEach((n,i) => { if (n) numbers.set(n.ref,i+1); });
+    const offered = visible.filter(Boolean);
     const flags = ["clickable", "editable", "scrollable", "checked", "selected", "focused"];
-    const rows = visible.map((n, i) => {
-        const row = { node: i + 1, parent: numbers.get(n.parent), type: n.type, id: clip(n.id || undefined),
+    const rows = offered.map(n => {
+        const row = { node: numbers.get(n.ref), parent: numbers.get(n.parent), type: n.type, id: clip(n.id || undefined),
             text: clip(n.text || n.description || n.hint || undefined) };
         for (const key of flags) {
             if (n[key] === true || (["checked", "selected"].includes(key) && n[key] === false)) row[key] = n[key];
@@ -39,8 +60,8 @@ function pageFacts(observation) {
         if (n.enabled === false) row.enabled = false;
         return row;
     });
-    return { visible, data: { complete: observation.quality?.complete === true,
-        apps: [...new Set(visible.map(n => n.bundleName).filter(Boolean))], nodes: rows } };
+    return { visible, modal, data: { complete: observation.quality?.complete === true && !observation.quality.truncated,
+        apps: [...new Set(offered.map(n => n.bundleName).filter(Boolean))], nodes: rows } };
 }
 
 function plannerPrompt({ goal, language, page, history, allowActions, canReadHttp, atLimit, caseDescription }) {
@@ -142,7 +163,7 @@ async function runPhoneTask(options) {
         say("step", local("Reading the current phone page", "读取手机当前页面"));
         let page = await agent.call("observe", { session, ...projection });
         if (acceptStart && !acceptStart(page)) return {status:"blocked"};
-        const first = pageView(page);
+        const first = taskBoundaries(page);
         while (history.length <= stepLimit) {
             checkStop(signal);
             const facts = pageFacts(page);
@@ -156,8 +177,8 @@ async function runPhoneTask(options) {
                 status = done ? "completed" : "blocked";
                 finalText = (done ? local("AI assessment · ", "AI 观察 · ") : local("Task paused · ", "任务未完成 · ")) + item.text.trim();
                 if (done && replayable && steps.length) {
-                    outcome = { source: "workbench", location: "ai", stepFormat: "controls", start: first.nodes.filter(n => n.selector),
-                        end: pageView(page).nodes.filter(n => n.selector),steps,goal };
+                    outcome = { source: "workbench", location: "ai", stepFormat: "controls", start: first,
+                        end: taskBoundaries(page),steps,goal };
                     if (acceptStart) screen = page;
                 }
                 break;
@@ -176,9 +197,16 @@ async function runPhoneTask(options) {
             if ((!operations.has(item.action) && !open) || (!allowActions && !["check","observe"].includes(item.action))) throw invalid(language);
             const node = Number.isInteger(item.node) ? facts.visible[item.node - 1] : undefined;
             const input = open ? {app:caseDescription.app} : actionInput(item, node, goal, language);
-            const target = input.target && pageView(page).nodes.find(n => n.ref === node.ref);
-            let selector = target?.selector;
-            if (selector && page.quality?.complete !== true) {
+            const view = input.target && taskPage(page);
+            const target = view?.nodes.find(n => n.ref === node.ref);
+            const press = item.action === "press" && target && indirectPress(view, target);
+            if (item.action === "press" && !press) {
+                if (facts.modal && (!view.complete || !target.pressable || !target.selector)) throw invalid(language);
+                if (view.complete && (target.pressable ? !canPressDirect(view, target) :
+                    ancestors(view.nodes, target).some(n => n.pressTarget))) throw invalid(language);
+            }
+            let selector = press?.locator ?? target?.selector;
+            if (selector && !view.complete) {
                 const match = await agent.call("inspect", { session, frame_id: page.frameId, target: selector, max_nodes: 1 });
                 if (match.matches !== 1) selector = undefined;
             }
@@ -191,7 +219,8 @@ async function runPhoneTask(options) {
                 back: local("Back", "返回"), wait: local("Check", "检查"), observe: local("Refresh", "刷新"),open:local("Open app","打开应用") }[command];
             let name = stepEvidence({control:item.name})?.control;
             if (name && command==="fill" && name.toLowerCase().includes(input.text.toLowerCase())) name=undefined;
-            let summary = [actionName, clip(target?.label, 64), input.direction].filter(Boolean).join(" · ");
+            const targetName = press?.node?.label ?? target?.label;
+            let summary = [actionName, clip(targetName, 64), input.direction].filter(Boolean).join(" · ");
             if (command === "wait") summary += " · " + item.property + " = " + JSON.stringify(item.equals);
             checkStop(signal);
             say("step", summary);
@@ -213,7 +242,7 @@ async function runPhoneTask(options) {
             history.push({step:summary,status:receipt,...(name && {name})});
             if (command !== "observe") {
                 if (input.target && !selector) replayable = false;
-                const label = target?.editable ? target.id || target.type : target?.label;
+                const label = target?.editable ? target.id || target.type : targetName;
                 const evidence = stepEvidence({from:pageCue(before),to:pageCue(page)});
                 steps.push({command,input:input.target ? {...input,target:selector} : input,label,...(name && {name}),...(evidence && {evidence})});
             }

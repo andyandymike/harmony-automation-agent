@@ -32,8 +32,8 @@
 #workbench .rec-log-head { display:flex; align-items:baseline; flex-wrap:wrap; justify-content:space-between; gap:4px 12px; padding:8px 0; border-bottom:1px solid var(--line); }
 #workbench .rec-log-head h2 { font-size:15px; }
 #workbench #live-step-log .action-log li { align-items:baseline; padding:8px; }
-#workbench #live-step-log .action-log li:last-child { background:var(--selected); border-inline-start:2px solid var(--accent); padding-inline-start:6px; }
-#workbench #live-step-log .action-log li:last-child::before { color:var(--accent); }
+#workbench #live-step-log[data-latest="true"] .action-log li:last-child { background:var(--selected); border-inline-start:2px solid var(--accent); padding-inline-start:6px; }
+#workbench #live-step-log[data-latest="true"] .action-log li:last-child::before { color:var(--accent); }
 #workbench .rec-stage .control-section { padding-top:10px; }
 #app-shell[data-tab="recordings"] #tool-content { scrollbar-gutter:stable; }
 .case-library { min-width:0; padding:2px 12px 4px 0; border-inline-end:1px solid var(--line); }

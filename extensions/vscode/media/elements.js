@@ -2,10 +2,13 @@ import {vscode} from "./bridge.js";
 import {showItemMenu} from "./ui/itemActions.js";
 import {ListSelection} from "./ui/listSelection.js";
 import "./elementsLocator.js";
+import "./pressTarget.js";
 
 const watchSelection = new ListSelection("element-watches");
 const elementStepSelection = new ListSelection("element-steps");
 const {ancestors,hitsAt,parseLocator,selectNodes,suggestLocator,watchFor} = globalThis.harmonyElementLocators;
+const {indirectPress,canPressDirect} = globalThis.harmonyPressTargets;
+export {canPressDirect};
 
 const escape = value => String(value ?? "").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const properties = ["text","enabled","checked","selected","visible","focused"];
@@ -19,6 +22,7 @@ const words = {
     includesSelected:["includes selected control","包含当前选中控件"], excludesSelected:["excludes selected control","未匹配当前选中控件"],
     matchedControl:["Locator match","定位器匹配结果"], switchControl:["Select matched control","切换到匹配控件"],
     needsMatch:["Use a unique locator in a complete snapshot to watch properties or add steps.","请在完整快照中唯一定位控件，再观察属性或加入步骤。"],
+    needsWatchMatch:["Watch requires a unique match. The press uses the control below.","观察属性需要唯一匹配。点按将使用下方控件。"],
     noPress:["This control does not support pressing.","此控件不支持点按。"],
     restore:["Restore suggested locator","恢复建议定位器"],
     operateSelected:["Operate selected control","操作选中控件"],
@@ -139,6 +143,24 @@ export function bindElements(onRender,onSelect,{selectCaseTarget,endCasePick}={}
     },2500);
 }
 
+function pressAction(node,locator,unique) {
+    const page=model.page;
+    if (!page?.complete || !node) return;
+    if (unique && !node.pressTarget && canPressDirect(page,node)) return {name:nodeName(node),message:{locator}};
+    const target=indirectPress(page,node);
+    if (target) return {name:target.owner.pressTarget?.label || nodeName(target.owner),
+        message:{locator:target.locator,sourceRef:node.ref}};
+}
+
+function matchedPress() {
+    const node=validNode();
+    if (node) return pressAction(node,tested.locator,true);
+    // A picked button can still have a unique nested label. Never use the
+    // original selection as a fallback for a failed manual locator edit.
+    if (selected && selected.frameId===model.page?.frameId && edit===selected.suggestion)
+        return pressAction(model.page.nodes.find(n=>n.ref===selected.ref));
+}
+
 export function elementMenuItems(ref) {
     const page=model?.page;
     if(model?.busy || !phoneReady() || model.tool!=="inspect" || !page?.elements) return [];
@@ -146,15 +168,14 @@ export function elementMenuItems(ref) {
     if (!node) return [];
     // A tree or picture menu refers to the clicked control, even when the locator editor points elsewhere.
     const locator=(selected?.ref===ref && validNode()?.ref===ref && tested.locator) || suggestLocator(page.nodes,node);
-    if (!locator) return [];
-    const candidates=selectNodes(page.nodes,locator);
-    const item=(key,type)=>({label:w(key),run:()=>{
+    const candidates=locator ? selectNodes(page.nodes,locator) : [];
+    const press=!model.draft && pressAction(node,locator,candidates.length===1 && candidates[0]===node);
+    const item=(label,type,fields)=>({label,run:()=>{
         if (!model.busy && phoneReady() && model.page?.frameId===page.frameId &&
-            (type!=="elementStep" || !model.draft)) send(type,{frameId:page.frameId,locator});
+            (type!=="elementStep" || !model.draft)) send(type,{frameId:page.frameId,...fields});
     }});
-    return [item("copy","elementCopy"),
-        !model.draft && page.complete && node.pressable && candidates.length===1 && candidates[0]===node &&
-            item("step","elementStep")];
+    return [locator && item(w("copy"),"elementCopy",{locator}),
+        press && item(w("step")+" · "+press.name,"elementStep",press.message)].filter(Boolean);
 }
 
 export function updateElements(next,lang,t) {
@@ -331,15 +352,15 @@ function outcome() {
     return [matches.length+" "+w("matches"),preview+(matches.length>3?"…":""),w(includes?"includesSelected":"excludesSelected")].join(" · ")+partial;
 }
 function matchedControls() {
-    const node=validNode();
-    if (!node) return '<p class="muted">'+w("needsMatch")+'</p>';
+    const node=validNode(),press=matchedPress();
+    const step=press ? '<div class="el-step"><button type="button" class="button" data-el="step"'+
+        (workflowLocked()?' disabled':'')+'>'+w("step")+' · '+escape(press.name)+'</button></div>' : "";
+    if (!node) return '<p class="muted">'+w(press?"needsWatchMatch":"needsMatch")+'</p>'+step;
     const name=nodeName(node), different=node.ref!==selected.ref;
     return '<div class="el-match-head"><h2>'+w("matchedControl")+' · '+escape(name)+'</h2>'+
         (different ? btn("switchControl","switchControl",model.busy) : "")+'</div>'+
         propertyRows(node,name)+
-        '<div class="el-step">'+(node.pressable ? '<button type="button" class="button" data-el="step"'+
-            (workflowLocked()?' disabled':'')+'>'+w("step")+' · '+escape(name)+'</button>' :
-            '<small class="muted">'+w("noPress")+'</small>')+'</div>';
+        (step || '<div class="el-step"><small class="muted">'+w("noPress")+'</small></div>');
 }
 function propertyRows(node,name) {
     const values=node.attributes;
@@ -452,7 +473,12 @@ export function elementClick(button) {
     }
     if (!["copy","step","watch","unwatch","undoUnwatch","remove","save","undoRemoval"].includes(action)) return true;
     if (model.draft && ["step","remove","save","undoRemoval"].includes(action)) return true;
-    if (["step","watch"].includes(action) && !validNode()) return true;
+    if (action==="step") {
+        const press=matchedPress();
+        if (press) send("elementStep",{frameId:model.page.frameId,...press.message});
+        return true;
+    }
+    if (action==="watch" && !validNode()) return true;
     const type="element"+action[0].toUpperCase()+action.slice(1);
     send(type,{frameId:model.page?.frameId,locator:tested.locator,property:button.dataset.property,
         id:button.dataset.id,index:Number(button.dataset.index),...(action==="undoRemoval" && {revision:model.elements?.stepsRevision || 0})});

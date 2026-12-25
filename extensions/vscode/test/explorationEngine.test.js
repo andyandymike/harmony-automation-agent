@@ -89,6 +89,84 @@ test("a budget applies to navigation and does not count unsafe or untried contro
     assert.equal(native.plan.steps[0].input.target.bundleName, bundle);
 });
 
+function nestedButton(text) {
+    return [
+        { ...button("action", ""), ref: "@owner" },
+        { type: "Stack", ref: "@stack", parent: "@owner" },
+        { type: "Text", text, parent: "@stack" },
+    ];
+}
+
+test("deep button labels inform the risk check without making extra controls eligible", async () => {
+    const fixture = device({home: () => [
+        ...nestedButton("Submit order"), button("help"),
+        { type: "Row", id: "choice", checkable: true, clickable: true },
+        { type: "Text", id: "choice", text: "Example" },
+        { type: "Button", clickable: true, ref: "@other" },
+        { type: "Text", text: "Other", parent: "@other" },
+    ]}, assert.fail);
+    const report = make(), offered = [];
+    await runExploration({ report,agent:fixture,ask:async prompt => {
+        offered.push(...JSON.parse(prompt.split("\n").at(-1)).candidates.map(c=>c.label));
+        return JSON.stringify({id:null});
+    }});
+    assert.deepEqual(offered, ["help"]);
+    const entries = report.pages[0].states[0].entries;
+    assert.match(entries.find(e=>e.label==="Submit order").reason, /Changes data/);
+    assert.match(entries.find(e=>e.label==="Other").reason, /No unique selector/);
+    assert.equal(report.inputs, 0);
+});
+
+test("a nested caption becoming sensitive on the same control invalidates the pending choice", async () => {
+    let label = "Tools";
+    const fixture = device({home: () => nestedButton(label)}, assert.fail);
+    const report = make();
+    await runExploration({ report,agent:fixture,ask:async prompt => {
+        label = "删除项目";
+        return chooser(["Tools"])(prompt);
+    }});
+    assert.equal(report.status, "blocked");
+    assert.match(report.reason, /entry changed/);
+    assert(!fixture.calls.some(([c])=>c==="run"));
+    assert.equal(report.pages[0].states[0].entries[0].status, "skipped");
+});
+
+test("a partial projection cannot turn an ID-only button into a safe entry", async () => {
+    const fixture = device({home: () => nestedButton("Details")}, assert.fail);
+    const call = fixture.call.bind(fixture);
+    fixture.call = async (...args) => {
+        const result = await call(...args);
+        if (args[0] === "observe") {
+            result.nodes.pop();
+            result.quality = { complete: false, truncated: true };
+        }
+        return result;
+    };
+    const report = make();
+    await runExploration({ report,agent:fixture,ask:assert.fail });
+    assert.match(report.pages[0].states[0].entries[0].reason, /Incomplete control/);
+    assert(!fixture.calls.some(([c])=>c==="run"));
+});
+
+test("a visible dialog excludes background overlays and only exposes its own controls", async () => {
+    const bounds={left:0,top:0,right:100,bottom:200};
+    for (const duplicate of [false,true]) {
+        const fixture=device({home:()=>[
+            button("background"),{type:"Menu",ref:"@menu"},{...button("old"),parent:"@menu"},
+            {type:"Dialog",id:"dialog",ref:"@dialog",clickable:true,bounds},
+            {...button("close"),parent:"@dialog",bounds},
+            ...(duplicate?[{type:"Dialog",ref:"@second",bounds}]:[]),
+        ]},assert.fail);
+        const report=make(),offered=[];
+        await runExploration({report,agent:fixture,ask:async prompt=>{
+            offered.push(...JSON.parse(prompt.split("\n").at(-1)).candidates.map(c=>c.label));
+            return JSON.stringify({id:null});
+        }});
+        assert.deepEqual(offered,duplicate?[]:["close"]);
+        assert.equal(report.inputs,0);
+    }
+});
+
 test("a lost response is recovered by the prewritten run ID; a confirmed native action is not repeated", async () => {
     const fixture = device({home:()=>[button("Open")],detail:()=>[button("unused")]},(_,s)=>s.command==="back"?"home":"detail");
     const call=fixture.call.bind(fixture);let submitted=false, intended;

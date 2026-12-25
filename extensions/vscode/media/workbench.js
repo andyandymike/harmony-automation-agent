@@ -21,11 +21,12 @@ import { treeKeydown } from "./ui/treeNavigation.js";
 import { actionButton } from "./ui/controls.js";
 import { bindItemMenus, closeItemMenu, itemMenu, menuItems } from "./ui/itemActions.js";
 import { bindListOrder, orderGrip, orderActions } from "./ui/listOrder.js";
+import { captureLog, logKey, updateLog } from "./ui/liveStepLog.js";
 import { stepSelectionFor, stepSelectionControls } from "./caseSelection.js";
 import { ListSelection, listSelectionClick, listSelectionChange, bindListSelection, exitListSelection,
     updateListSelectionScope, exitHiddenListSelection, activeListPreview } from "./ui/listSelection.js";
 import { workflowDebugView, flowDebugClick, flowDebugInput, evidenceExport } from "./flowDebug.js";
-import { bindElements, updateElements, selectElement, rebindElement, elementControls, elementsFooter, elementClick, elementInput, elementMenuItems } from "./elements.js";
+import { bindElements, updateElements, selectElement, rebindElement, elementControls, elementsFooter, elementClick, elementInput, elementMenuItems, canPressDirect } from "./elements.js";
 import { explorationView, exploreClick, exploreInput, exploreToggle } from "./exploration.js";
 
 const shell = document.getElementById("app-shell");
@@ -201,7 +202,8 @@ function nodeDetails(node) {
     const actions = blocked ? "" : [
         node.editable && `<div class="input-tools"><input id="replacement" type="text" value="${h(replacements.get(node.ref))}"
             aria-label="${h(t.enterText)}" placeholder="${h(t.enterText)}">${button(t.fill, "action", { primary: true, attrs: {"data-command":"fill"} })}</div>`,
-        node.pressable && button(t.press, "action", { primary: !node.editable, attrs: {"data-command":"press"} }),
+        node.pressable && (model.tool!=="inspect" || canPressDirect(model.page,node)) &&
+            button(t.press, "action", { primary: !node.editable, attrs: {"data-command":"press"} }),
         node.scrollable && button(t.scrollUp, "action", { attrs: {"data-command":"scroll","data-direction":"up"} }),
         node.scrollable && button(t.scrollDown, "action", { attrs: {"data-command":"scroll","data-direction":"down"} }),
     ].filter(Boolean).join("");
@@ -323,20 +325,24 @@ function stepInfo(step) {
             step.command === "wait" ? `${step.input.property} = ${JSON.stringify(step.input.equals)}` : "" };
 }
 
-function recordedList(draft, editable) {
+function recordingPlaceholder(draft) {
     const firstStep = draft.location === "auto" ? word("No steps recorded yet","尚未录制步骤") :
         draft.location === "phone" ? t.firstFinger :
         draft.stepFormat === "controls" ? t.firstControl : t.firstScreen;
-    if (!draft.steps.length) return `<p class="list-placeholder">${h(firstStep)}</p>`;
-    const picking = editable && recordedSelection.active;
-    const reorder = editable && !picking && !model.busy && draft.steps.length>1;
+    return `<p class="list-placeholder">${h(firstStep)}</p>`;
+}
+
+function recordedList(draft) {
+    if (!draft.steps.length) return recordingPlaceholder(draft);
+    const picking = recordedSelection.active;
+    const reorder = !picking && !model.busy && draft.steps.length>1;
     return `<ol class="action-log" ${reorder?'data-order-kind="recording" data-order-key="draft"':""}>${draft.steps.map((step, index) => {
         const info = stepInfo(step);
-        const menu = editable && !picking ? itemMenu(word("Step actions","步骤操作"),
+        const menu = !picking ? itemMenu(word("Step actions","步骤操作"),
             (reorder?orderActions(word,index,draft.steps.length):"") +
             button(t.remove,"removeStep",{attrs:{"data-index":index,"data-revision":draft.stepRevision || 0}}),model.busy) : "";
-        const itemActions=editable && !picking ? ` data-item-actions data-order-index="${index}" data-order-label="${h(info.title)}"` : "";
-        return `<li${editable ? recordedSelection.row(index) : ""}${itemActions}>
+        const itemActions=!picking ? ` data-item-actions data-order-index="${index}" data-order-label="${h(info.title)}"` : "";
+        return `<li${recordedSelection.row(index)}${itemActions}>
             ${picking ? recordedSelection.checkbox(index,word("Select ","选择 ")+info.title) : reorder ? orderGrip(word) : ""}<div class="recorded-step-title"><strong>${h(info.title)}</strong>
             ${info.detail ? `<small>${h(info.detail)}</small>` : ""}
             ${picking && recordedSelection.previewId===String(index) ? recordedStepPreview(step,word) : ""}</div>${menu}</li>`;
@@ -345,15 +351,18 @@ function recordedList(draft, editable) {
 
 function recordableControls() {
     const query = selection.filter.toLowerCase();
-    const nodes = (model.page?.nodes || []).filter(node => node.visible !== false && node.selector && (node.pressable || node.editable || node.scrollable) &&
-        [node.label, node.id, node.type].some(v => v?.toLowerCase().includes(query)));
+    const content = globalThis.harmonyElementLocators.dialogContent(model.page?.nodes || []);
+    const nodes = (model.page?.nodes || []).filter(node => node.visible !== false && (node.selector || node.pressTarget) && (node.pressable || node.editable || node.scrollable) &&
+        (!content || content.has(node)) &&
+        [node.pressTarget?.label, node.label, node.id, node.type].some(v => v?.toLowerCase().includes(query)));
     if (!nodes.length) return `<p class="list-placeholder">${t.noRecordable}</p>`;
     return nodes.map(node => {
         const command = (label, name, attrs) => button(label, "action", { attrs: {"data-target":node.ref,"data-command":name,...attrs} });
-        return `<div class="control-line"><div class="control-caption"><strong>${h(node.label)}</strong>
+        const label = node.pressTarget?.label || node.label;
+        return `<div class="control-line"><div class="control-caption"><strong>${h(label)}</strong>
             ${node.id && node.id !== node.label ? `<small>${h(node.id)}</small>` : ""}</div><div class="control-buttons">
-            ${node.pressable ? command(t.tap, "press", {"aria-label":t.tap + " · " + node.label}) : ""}
-            ${node.scrollable ? command(t.scrollUp, "scroll", {"data-direction":"up"}) + command(t.scrollDown, "scroll", {"data-direction":"down"}) : ""}
+            ${node.pressable ? command(t.tap, "press", {"aria-label":t.tap + " · " + label}) : ""}
+            ${node.scrollable && node.selector ? command(t.scrollUp, "scroll", {"data-direction":"up"}) + command(t.scrollDown, "scroll", {"data-direction":"down"}) : ""}
             ${node.editable ? `<label class="input-tools"><input type="text" data-replacement data-target="${h(node.ref)}" value="${h(replacements.get(node.ref))}" aria-label="${t.enterText}" placeholder="${t.enterText}">
                 ${command(t.fill, "fill")}</label>` : ""}</div></div>`;
     }).join("");
@@ -369,6 +378,12 @@ function recordingDimensions(draft) {
             t.recordFormatControls + " + " + t.recordFormatCoordinates;
     }
     return h(location + " · " + format);
+}
+
+function syncRecordingLog(previous,move) {
+    const log=document.getElementById("live-step-log");
+    if (log && model.recording && model.draft?.steps.length)
+        updateLog(log,document.getElementById("live-log-pages"),previous,model.draft.steps,stepInfo,word,move);
 }
 
 function recordingStage() {
@@ -398,7 +413,9 @@ function recordingStage() {
             ${button(model.page ? t.refreshPage : t.checkDevice, "observe")}</div></div>
             ${model.page ? `<input type="search" id="control-filter" value="${h(selection.filter)}" aria-label="${t.searchControls}" placeholder="${t.searchControls}">
                 <div id="record-controls">${recordableControls()}</div>` : ""}</section>` : ""}
-        <section class="log-section" aria-label="${h(count)}"><div class="rec-log-head"><${logHeading}>${word("Action log","操作记录")}</${logHeading}><small>${h(count)}</small></div><div id="live-step-log">${recordedList(draft, false)}</div>
+        <section class="log-section" aria-label="${h(count)}"><div class="rec-log-head"><${logHeading} id="live-log-heading">${word("Action log","操作记录")}</${logHeading}><small>${h(count)}</small></div>
+            <div id="live-log-pages"></div>
+            <div id="live-step-log" role="region" aria-labelledby="live-log-heading" tabindex="0">${n ? "" : recordingPlaceholder(draft)}</div>
             ${draft.location === "phone" ? `<small class="native-note">${t.scopedPhone}</small>` : ""}</section></div></div>`;
 }
 
@@ -437,7 +454,7 @@ function reviewRecording(draft) {
             attrs:{id:"recording-save-case","aria-keyshortcuts":"Control+S Meta+S"}})}
           ${itemMenu(word("More recording actions","更多录制操作"),more,model.busy)}
         </div><p class="guide-copy">${t.reviewHint}</p></header>
-        <div class="review-body"><section><div class="section-header"><h2>${h(t.counter.replace("{n}", draft.steps.length))}</h2><div class="toolbar">${undo}${tools}</div></div>${recordedList(draft,true)}</section>
+        <div class="review-body"><section><div class="section-header"><h2>${h(t.counter.replace("{n}", draft.steps.length))}</h2><div class="toolbar">${undo}${tools}</div></div>${recordedList(draft)}</section>
         <div>${hasCoordinates ? `<p class="setup-note">${unsupported ? t.unsupportedHint : t.phoneScreenHint}</p>` : ""}
         ${coordinates ? "" : checksForm(draft)}
         </div></div></section>`;
@@ -1026,14 +1043,14 @@ function render() {
     if ((html !== contentSignature || context !== contentContext) && !inlineInsertion.deferRender(model,surface)) {
         closeItemMenu();
         cancelOrderDrag();
-        const scrolls = ["node-list", "record-controls", "live-step-log", "net-record-list", "net-detail-body", "case-files", "bdd-target-results",
+        const scrolls = ["node-list", "record-controls", "net-record-list", "net-detail-body", "case-files", "bdd-target-results",
             "case-task-body","case-insert-results"]
             .map(id => document.getElementById(id)).filter(Boolean)
             .map(el => ({id: el.id, top: el.scrollTop, left: el.scrollLeft, key: el.dataset.scrollKey}));
-        const oldLog = document.getElementById("live-step-log");
-        const followSteps = oldLog && oldLog.scrollHeight - oldLog.clientHeight - oldLog.scrollTop < 4;
+        const oldLog = captureLog(document.getElementById("live-step-log"));
         const contentTop = toolContent.scrollTop;
         root.innerHTML = html;
+        if (surface==="recording") syncRecordingLog(oldLog);
         contentSignature = html;
         contentContext = context;
         previousDisclosures = restoreDisclosures(root,previousDisclosures,context,libraryContext);
@@ -1043,7 +1060,7 @@ function render() {
             for (const {id, top, left, key} of scrolls) {
                 const list = document.getElementById(id);
                 if (list && list.dataset.scrollKey === key) {
-                    list.scrollTop = id === "live-step-log" && followSteps ? list.scrollHeight : top;
+                    list.scrollTop = top;
                     list.scrollLeft = left;
                 }
             }
@@ -1221,6 +1238,10 @@ function focusCaseWork(path, block="center") {
 function handleClick(event) {
     const control = event.target.closest("button");
     if (!control || control.disabled) return;
+    if (control.dataset.logMove) {
+        syncRecordingLog(captureLog(document.getElementById("live-step-log")),control.dataset.logMove);
+        return;
+    }
     if (listSelectionClick(control,sendWorkbench,render)) return;
     if (control.dataset.type==="caseCancel" && inlineInsertion.refocusDescription()) return;
     if (inlineInsertion.click(control,model,language)) return;
@@ -1447,6 +1468,15 @@ root.addEventListener("submit", event => {
 root.addEventListener("keydown",compositionKeydown);
 root.addEventListener("keydown", event => {
     if (event.defaultPrevented || event.isComposing || event.keyCode===229) return;
+    if (event.target.id==="live-step-log") {
+        const previous=captureLog(event.target);
+        const move=logKey(event,previous);
+        if (move) {
+            event.preventDefault();
+            syncRecordingLog(previous,move);
+            return;
+        }
+    }
     if (model?.tool==="network" && networkEditorKeydown(event)) return;
     if (event.key==="Enter" && (event.ctrlKey || event.metaKey) && event.target.matches("[data-x-note]")) {
         event.preventDefault();

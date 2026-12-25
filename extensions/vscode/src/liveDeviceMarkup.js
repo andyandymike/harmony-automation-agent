@@ -49,8 +49,16 @@ function liveDeviceMarkup() {
                 </div>
             </div>
             <p id="recording-notice" role="status" hidden></p>
+            <div id="coordinate-fallback" hidden>
+                <span id="coordinate-fallback-label" role="status"></span>
+                <button type="button" id="restore-coordinate-prompts" aria-describedby="coordinate-fallback-label"></button>
+            </div>
             <div class="preview-actions" id="preview-actions">
                 <button type="button" id="record" hidden><i class="record-start-icon" aria-hidden="true">${icon("record")}</i><i class="record-stop-icon" aria-hidden="true">${icon("stop")}</i><span></span></button>
+                <select id="record-source" hidden>
+                    <option id="record-source-auto" value="auto"></option>
+                    <option id="record-source-preview" value="preview"></option>
+                </select>
                 <button type="button" id="preview-connection" aria-controls="stage">${icon("power")}<span></span></button>
             </div>
         </div>

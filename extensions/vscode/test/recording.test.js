@@ -7,7 +7,8 @@ const Module = require("node:module");
 const { tmpdir } = require("node:os");
 const path = require("node:path");
 const { after, mock, test } = require("node:test");
-const { recordedPlan } = require("../src/model");
+const { recordedPlan, pageView } = require("../src/model");
+const { controlTarget, phoneControlStep } = require("../src/controlRecording");
 const { summarizePlan } = require("../src/planSummary");
 const { validateGesture, validateRecording } = require("../src/deviceRecorder");
 
@@ -24,9 +25,10 @@ function latch() {
 function coordinateChoices(...answers) {
     const prompts = [];
     const host = vscode => {
-        vscode.window.showWarningMessage = async (message,options,choice) => {
-            prompts.push({message,options,choice});
-            return await answers.shift() ? choice : undefined;
+        vscode.window.showWarningMessage = async (message,options,choice,remember) => {
+            prompts.push({message,options,choice,remember});
+            const answer = await answers.shift();
+            return answer === "remember" ? remember : answer ? choice : undefined;
         };
     };
     return {prompts,host};
@@ -1852,6 +1854,7 @@ async function previewRecorder(t,...answers) {
         }
         if (command === "press") {
             actions.push(["press",input.target.id]);
+            screen.lastTarget=structuredClone(input.target);
             if (screen.pressError) throw screen.pressError;
             return {observation:view};
         }
@@ -1875,12 +1878,192 @@ async function previewRecorder(t,...answers) {
     const frame=()=>live.send({type:"nextFrame",epoch});
     await frame();
     const {geometry}=live.messages.at(-1);
-    const tap=async (x=15) => {
-        await live.send({type:"gesture",epoch,geometry,input:{kind:"click",x,y:15}});
+    const send=async input => {
+        await live.send({type:"gesture",epoch,geometry,input});
         return live.messages.at(-1);
     };
-    return {bench,tap,actions,prompts,screen,view,frame};
+    const tap=(x=15)=>send({kind:"click",x,y:15});
+    return {bench,tap,send,actions,prompts,screen,view,frame};
 }
+
+function compositeControls() {
+    const bounds=(left,right)=>({left,top:0,right,bottom:35});
+    const make=(ref,type,props)=>({ref,type,bundleName:"demo",visible:true,enabled:true,...props});
+    return [
+        make("@row","Row",{id:"filter",clickable:true,checkable:true,bounds:bounds(0,35)}),
+        make("@title","Text",{id:"filter",text:"On sale",parent:"@row",bounds:bounds(8,35)}),
+        make("@button","Button",{clickable:true,bounds:bounds(40,80)}),
+        make("@group","Row",{parent:"@button",bounds:bounds(50,70)}),
+        make("@caption","Text",{parent:"@group",text:"Browse",bounds:bounds(50,70)}),
+        make("@other","Button",{id:"home",clickable:true,bounds:bounds(80,100)}),
+        make("@outside","Text",{text:"Browse",bounds:{left:0,top:50,right:100,bottom:80}}),
+    ];
+}
+
+test("preview taps and list selection save the actionable row or scoped button caption with the correct live ref",async t=>{
+    const {bench,tap,actions,prompts,view,screen}=await previewRecorder(t);
+    view.nodes=compositeControls();
+    const row={bundleName:"demo",id:"filter",type:"Row"};
+    const label={bundleName:"demo",type:"Text",text:"Browse",within:{bundleName:"demo",type:"Button",clickable:true}};
+    await bench.send("startRecord");
+    await tap(3);
+    assert.deepEqual(screen.lastTarget,{...row,ref:"@row"});
+    await tap(15);
+    assert.deepEqual(screen.lastTarget,{...row,ref:"@row"});
+    await tap(45);
+    assert.deepEqual(screen.lastTarget,{...label,ref:"@caption"});
+    await tap(60);
+    assert.deepEqual(screen.lastTarget,{...label,ref:"@caption"});
+    await bench.send("action",{command:"press",ref:"@button",frameId:view.frameId});
+    assert.deepEqual(screen.lastTarget,{...label,ref:"@caption"});
+    assert.deepEqual(prompts,[]);
+    assert.equal(actions.length,5);
+    await bench.send("stopRecord");
+    await bench.send("savePlan");
+    assert.deepEqual(bench.saved.steps,[row,row,label,label,label].map(target=>({command:"press",input:{target}})));
+});
+
+test("native touch evidence must belong to the same row or custom button, including shared IDs",()=>{
+    const nodes=compositeControls(), page=pageView({quality:{complete:true},nodes},{elements:true});
+    const touch=(x,control)=>phoneControlStep(page,{command:"deviceGesture",input:{kind:"click",x,y:15}},control);
+    assert.deepEqual(touch(15,{id:"filter"}).step.input.target,{bundleName:"demo",id:"filter",type:"Row"});
+    const caption={text:"Browse",type:"Text",bundleName:"demo",bounds:nodes[4].bounds};
+    assert.equal(touch(60,caption).step.input.target.within.type,"Button");
+    const button={...caption,type:"Button",bounds:nodes[2].bounds};
+    assert.equal(touch(45,button).step.input.target.text,"Browse");
+    assert.equal(touch(45,{...button,text:"Changed"}).issue,"recordingPickControl");
+    assert.equal(touch(60,{...caption,text:"Changed"}).issue,"recordingPickControl");
+    assert.equal(touch(60,{...caption,bounds:nodes[2].bounds}).issue,"recordingPickControl");
+    assert.equal(touch(60,undefined).issue,"recordingMissingTouch");
+    nodes.push({...nodes[1],ref:"@other-caption",parent:undefined,bounds:{...nodes[1].bounds,right:34}});
+    const changed=pageView({quality:{complete:true},nodes},{elements:true});
+    assert.ok(phoneControlStep(changed,{input:{kind:"click",x:15,y:15}},{id:"filter"}).issue);
+});
+
+test("ambiguous, hidden, cross-window or obstructed captions never cause a guessed button press",async t=>{
+    const {bench,tap,actions,prompts,view}=await previewRecorder(t);
+    view.nodes=compositeControls();
+    await bench.send("startRecord");
+    for (const change of [
+        n=>n.push({...n[4],ref:"@copy",parent:"@other",bounds:n[5].bounds}),
+        n=>n.push({...n[4],ref:"@second",text:"Another"}),
+        n=>n[4].visible=false, n=>n[4].editable=true, n=>n[4].text="secret code",
+        n=>n[3].enabled=false, n=>n[4].hostWindowId="different",
+        n=>n[4].bounds=n[5].bounds,
+        n=>n.push({...n[5],ref:"@overlay",id:"blocking",bounds:n[4].bounds}),
+    ]) {
+        view.nodes=compositeControls();
+        change(view.nodes);
+        assert.equal((await tap(45)).cancelled,true);
+    }
+    assert.equal(prompts.length,9);
+    assert.deepEqual(actions,[]);
+    assert.deepEqual(bench.state.draft.steps,[]);
+});
+
+test("duplicate IDs of the same type remain ambiguous without a stable scope",()=>{
+    const nodes=compositeControls();
+    nodes.push({...nodes[0],ref:"@duplicate",bounds:nodes[5].bounds});
+    const page=pageView({quality:{complete:true},nodes},{elements:true});
+    assert.equal(controlTarget(page,"press",{x:3,y:10}).issue,"recordingPickControl");
+});
+
+function modalControls() {
+    const bounds={left:0,top:0,right:240,bottom:300};
+    const node=(ref,parent,type,fields)=>({ref,parent,type,bounds,visible:true,enabled:true,bundleName:"demo",...fields});
+    const option={left:0,top:60,right:240,bottom:120};
+    const text={left:12,top:70,right:178,bottom:110};
+    const radio={left:180,top:65,right:230,bottom:115};
+    return [
+        node("old",null,"Button",{id:"old",clickable:true,bounds:option}),
+        node("oldLabel","old","Text",{text:"Blue",bounds:text}),
+        node("modal",null,"Dialog",{clickable:true}),
+        node("stack","modal","Stack"),
+        node("shade","stack","Column",{clickable:true}),
+        node("sheet","stack","Column"),
+        node("close","sheet","Column",{id:"close",clickable:true,bounds:{left:190,top:0,right:240,bottom:50}}),
+        node("item","sheet","ListItem",{bounds:option}),
+        node("choice","item","Row",{checkable:true,checked:true,clickable:true,bounds:option}),
+        node("color","choice","Text",{text:"Blue",bounds:text}),
+        node("radio","choice","Button",{clickable:true,bounds:radio}),
+        node("mark","radio","Circle",{bounds:radio}),
+    ];
+}
+
+test("recording a modal keeps the caption, close control and boundaries on the foreground layer",()=>{
+    const {boundaryControls}=require("../src/controlRecording");
+    const {selectNodes}=require("../media/elementsLocator");
+    const view=nodes=>pageView({quality:{complete:true},nodes},{elements:true});
+    const page=view(modalControls());
+    const tap=(x,y)=>controlTarget(page,"press",{x,y});
+    assert.equal(tap(210,20).node.ref,"close");
+    const target=tap(10,65);
+    assert.equal(target.node.ref,"color");
+    assert.equal(target.owner.ref,"choice");
+    assert.deepEqual(target.locator,tap(60,85).locator);
+    assert.equal(target.locator.within.within.type,"Dialog");
+    assert.deepEqual(boundaryControls(page).find(n=>n.ref==="color").selector,target.locator);
+    assert.deepEqual(selectNodes(view(modalControls().slice(0,2)).nodes,target.locator),[]);
+    assert.equal(tap(205,92).issue,"recordingPickControl");
+    assert.ok(tap(100,270).issue);
+    const touch=phoneControlStep(page,{input:{kind:"click",x:60,y:85}},{type:"Text",text:"Blue",bounds:page.nodes[9].bounds});
+    assert.deepEqual(touch.step.input.target,target.locator);
+});
+
+test("a competing modal, duplicate option, interactive mask or foreign window still prevents recording",()=>{
+    for (const change of [
+        n=>n.push({...n[2],ref:"other"}),
+        n=>n.push({...n[8],ref:"second"},{...n[9],ref:"extra",parent:"second"}),
+        n=>n[4].id="named",
+        n=>n[0].hostWindowId="other",
+        n=>n.push({...n[6],ref:"sibling",bounds:n[9].bounds}),
+        n=>n[11].clickable=true,
+    ]) {
+        const nodes=modalControls();change(nodes);
+        const page=pageView({quality:{complete:true},nodes},{elements:true});
+        assert.ok(controlTarget(page,"press",{x:65,y:95}).issue);
+    }
+});
+
+test("bundled preview refreshes provisional refs on cancel and never replays an uncertain press",async t=>{
+    const {ProjectRuntime}=require("../src/projectRuntime");
+    const runtime={src:path.resolve(__dirname,"../dist/runtime"),python:"fake"};
+    t.mock.getter(ProjectRuntime.prototype,"portable",()=>runtime);
+    const calls=[];
+    let view, lost=false, closed=0;
+    class Worker {
+        constructor({device,session}) { Object.assign(this,{device,session,ready:Promise.resolve(true)}); }
+        close(){ closed++; }
+        async request(command,fields,choose){
+            calls.push(command);
+            const observation={...view,frameId:"page-"+calls.length};
+            if (command==="start") return {observation};
+            const selection=choose(observation);
+            if (!selection) return {skipped:true};
+            assert.equal(selection.frameId,observation.frameId);
+            assert.equal(selection.locator.id,"open");
+            if (lost) throw Object.assign(new Error("Lost reply"),{dispatched:"unknown"});
+            return {observation,action:{dispatched:"acknowledged"}};
+        }
+    }
+    t.mock.method(require("../src/recordingWorker"),"RecordingWorker",function(options){return new Worker(options);});
+    const preview=await previewRecorder(t,false);
+    view=preview.view;
+    const {bench,tap,prompts,actions}=preview;
+    await bench.send("startRecord",{location:"preview"});
+    assert.equal((await tap(80)).cancelled,true);
+    assert.equal(bench.state.page.frameId,"page-3");
+    await tap();
+    assert.equal(bench.state.draft.steps[0].input.target.id,"open");
+    lost=true;
+    assert.match((await tap()).error,/Check the phone/);
+    assert.equal(bench.state.draft.steps.length,1);
+    assert.deepEqual(calls,["start","press","start","press","press"]);
+    assert.equal(prompts.length,1);
+    assert.deepEqual(actions,[]);
+    await bench.send("stopRecord");
+    assert.equal(closed,1);
+});
 
 test("default preview asks before dispatch, cancellation skips and a one-off choice leaves elements on", async t=>{
     const choice = latch();
@@ -1908,6 +2091,66 @@ test("default preview asks before dispatch, cancellation skips and a one-off cho
     assert.deepEqual(bench.state.draft.steps.map(s=>s.command),["deviceGesture","press"]);
     assert.equal(bench.state.draft.stepFormat,"controls");
     assert.ok(!bench.state.error);
+});
+
+test("remembered preview fallback always tries elements first and ends with this recording",async t=>{
+    const {bench,tap,actions,prompts,screen}=await previewRecorder(t,"remember",false);
+    await bench.send("startRecord");
+    await tap(80);
+    assert.match(prompts[0].remember,/don't ask again/);
+    assert.match(prompts[0].options.detail,/this recording.*elements first/);
+    assert.equal(bench.live.messages.findLast(m=>m.type==="state").autoCoordinates,true);
+    await tap();
+    await bench.send("setRecordingMode",{stepFormat:"coordinates"});
+    await tap(12);
+    await bench.send("setRecordingMode",{stepFormat:"controls"});
+    await tap(75);
+    await tap(20);
+    assert.equal(bench.state.draft.stepFormat,"controls");
+    assert.equal(prompts.length,1);
+    screen.pressError=new Error("Unknown outcome");
+    assert.match((await tap()).error,/Unknown outcome/);
+    assert.deepEqual(actions.map(([kind])=>kind),["gesture","press","gesture","gesture","press","press"]);
+    await bench.send("stopRecord");
+    assert.equal(bench.state.draft.autoCoordinates,undefined);
+    await bench.send("savePlan");
+    assert.deepEqual(bench.saved.steps.map(s=>s.command),["deviceGesture","press","deviceGesture","deviceGesture","press"]);
+    assert.ok(!JSON.stringify(bench.saved).includes("autoCoordinates"));
+    await bench.send("startRecord",{location:"preview"});
+    assert.equal((await tap(80)).cancelled,true);
+    assert.equal(prompts.length,2);
+    assert.equal(bench.state.draft.steps.length,0);
+});
+
+test("coordinate consent excludes raw text and Home, and restoring prompts takes effect immediately",async t=>{
+    const {bench,tap,send,actions,prompts}=await previewRecorder(t,"remember",false,false,false);
+    await bench.send("startRecord",{location:"preview"});
+    await tap(80);
+    assert.equal((await send({kind:"typeText",text:"sensitive"})).cancelled,true);
+    assert.equal((await send({kind:"home"})).cancelled,true);
+    assert.ok(prompts.slice(1).every(p=>!p.remember && !p.options.detail.includes("sensitive")));
+    await send({kind:"longClick",x:10,y:10});
+    assert.equal(prompts.length,3);
+    await bench.send("restoreCoordinatePrompts");
+    assert.equal(bench.live.messages.findLast(m=>m.type==="state").autoCoordinates,false);
+    assert.equal((await tap(80)).cancelled,true);
+    assert.equal(prompts.length,4);
+    assert.deepEqual(actions.map(([,input])=>input.kind),["click","longClick"]);
+});
+
+test("a stale decision cannot turn on automatic fallback",async t=>{
+    const choice=latch();
+    const {bench,tap,actions,prompts,screen,frame}=await previewRecorder(t,choice.promise,false);
+    await bench.send("startRecord");
+    const pending=tap(90);
+    await new Promise(setImmediate);
+    screen.pixel++;
+    await frame();
+    choice.resolve("remember");
+    assert.match((await pending).error,/preview changed/);
+    assert.equal((await tap(90)).cancelled,true);
+    assert.equal(prompts.length,2);
+    assert.deepEqual(actions,[]);
 });
 
 test("a changed preview invalidates pending coordinates and a failed press never retries by coordinates",async t=>{
@@ -1953,6 +2196,47 @@ test("recording mode switches preserve earlier steps, final checks and replay ev
     assert.deepEqual(actions.at(-1),["run",bench.saved]);
     await bench.send("startRecord");
     assert.equal(bench.state.draft.stepFormat,"controls");
+});
+
+test("queued phone touches use one decision while keeping later element matches and the original order",async t=>{
+    const choice=latch();
+    const {prompts,host}=coordinateChoices(choice.promise,false);
+    const bounds={left:0,top:0,right:50,bottom:50};
+    const observation={frameId:"screen",quality:{complete:true},nodes:[
+        {ref:"@open",id:"open",type:"Button",visible:true,clickable:true,bounds},
+    ]};
+    let capture;
+    const bench=openWorkbench(async command=>{
+        if (command==="devices") return {devices:[{id:"phone"}]};
+        assert.equal(command,"start");
+        return {observation};
+    },{
+        async startRecorder(options){capture=options;return {async stop(){}};},
+        async replayGesture(){assert.fail("Never inject a physical touch");},
+    },undefined,undefined,[],host);
+    t.after(()=>bench.deactivate());
+    const touch=(x,control)=>capture.onStep({command:"deviceGesture",input:{kind:"click",x,y:15}},control);
+    await bench.send("devices");
+    await bench.send("startRecord",{location:"phone"});
+    touch(70);
+    touch(80);
+    await new Promise(setImmediate);
+    touch(15,{id:"open",type:"Button",bounds});
+    touch(90);
+    assert.equal(prompts.length,1);
+    assert.match(prompts[0].options.detail,/already performed/);
+    assert.equal(bench.state.draft.steps.length,0);
+    const stop=bench.send("stopRecord");
+    choice.resolve("remember");
+    await stop;
+    assert.equal(prompts.length,1);
+    assert.deepEqual(bench.state.draft.steps.map(s=>s.input.target?.id || s.input.x),[70,80,"open",90]);
+    await bench.send("savePlan");
+    await bench.send("startRecord",{location:"phone"});
+    touch(85);
+    await bench.send("stopRecord");
+    assert.equal(prompts.length,2);
+    assert.equal(bench.state.draft,undefined);
 });
 
 test("phone decisions preserve touch order across a mode change and never replay a skipped touch",async t=>{
@@ -2174,4 +2458,76 @@ test("plans restored from older workspaces get a fresh preview without exposing 
     assert.doesNotMatch(bench.state.planSummary.error, /private fragment/);
     assert.deepEqual(bench.state.plan, selected);
     await bench.deactivate();
+});
+
+test("phone bursts preserve verified element steps and use a post-stop in-flight frame only when no final touch intervenes",async t=>{
+    const btn={id:"menu",type:"Button",bundleName:"demo",bounds:{left:0,top:0,right:80,bottom:40}};
+    const step={command:"deviceGesture",input:{kind:"click",x:25,y:20}};
+    for (const drainTouch of [false,true]) {
+        const read=latch(), stopped=latch();
+        const {host,prompts}=coordinateChoices();
+        let capture,reads=0;
+        const bench=openWorkbench(async command=>{
+            if (command==="devices") return {devices:[{id:"phone"}]};
+            assert.equal(command,"start");
+            if (++reads===2) await read.promise;
+            const ref="@view"+reads;
+            return {observation:{frameId:"frame"+reads,capturedAt:new Date().toISOString(),
+                quality:{complete:true},nodes:[{...btn,ref,clickable:true,visible:true}]}};
+        },{
+            async startRecorder(options){
+                capture=options;
+                return {async stop(){
+                    if (drainTouch) capture.onStep(step,btn);
+                    stopped.resolve();
+                }};
+            },
+            async replayGesture(){assert.fail("Never replay a physical touch");},
+        },undefined,undefined,[],host);
+        t.after(()=>bench.deactivate());
+        await bench.send("devices");
+        await bench.send("startRecord",{location:"phone"});
+        capture.onStep(step,btn);
+        const stop=bench.send("stopRecord");
+        await stopped.promise;
+        await new Promise(setImmediate);
+        read.resolve();
+        await stop;
+        assert.deepEqual(prompts,[]);
+        const draft=bench.state.draft;
+        assert.deepEqual(draft.steps.map(s=>s.command),drainTouch?["press","press"]:["press"]);
+        assert.equal(reads,drainTouch?3:2);
+        assert.equal(draft.end[0].ref,"@view"+reads);
+    }
+});
+
+test("phone layout retries are read-only, bounded and never backfill an earlier gesture",async t=>{
+    const btn={id:"open",bundleName:"demo",type:"Button",bounds:{left:0,top:0,right:40,bottom:40}};
+    const {host,prompts}=coordinateChoices(true);
+    let capture,reads=0;
+    const bench=openWorkbench(async command=>{
+        if (command==="devices") return {devices:[{id:"phone"}]};
+        assert.equal(command,"start");
+        if ([1,3,4].includes(++reads)) throw Object.assign(new Error("layout"),{code:"INVALID_LAYOUT"});
+        return {observation:{frameId:"page",quality:{complete:true},nodes:[{...btn,ref:"@button",visible:true,clickable:true}]}};
+    },{
+        async startRecorder(options){capture=options;return {async stop(){}};},
+        async replayGesture(){assert.fail("Never replay a physical touch");},
+    },undefined,undefined,[],host);
+    t.after(()=>bench.deactivate());
+    await bench.send("devices");
+    await bench.send("startRecord",{location:"phone"});
+    await new Promise(setImmediate);
+    assert.equal(reads,2);
+    const tap=()=>capture.onStep({command:"deviceGesture",input:{kind:"click",x:22,y:22}},btn);
+    tap();
+    await new Promise(setImmediate);
+    assert.equal(reads,4);
+    tap();
+    await new Promise(setImmediate);
+    tap();
+    await bench.send("stopRecord");
+    assert.equal(prompts.length,1);
+    assert.match(prompts[0].message,/could not be read/);
+    assert.deepEqual(bench.state.draft.steps.map(s=>s.command),["press","deviceGesture","press"]);
 });

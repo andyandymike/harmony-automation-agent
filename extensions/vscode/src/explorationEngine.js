@@ -2,6 +2,7 @@
 
 const { createHash, randomUUID } = require("node:crypto");
 const { pageView, runView } = require("./model");
+const { dialogContent } = require("../media/elementsLocator");
 const { runGuided } = require("./explorationGuided");
 
 const projection = { compact: true, max_nodes: 240 };
@@ -35,6 +36,29 @@ function scope(frame) {
     const apps = unique(frame.nodes.filter(n => n.visible !== false).map(n => n.bundleName).filter(Boolean));
     const userApps = apps.filter(name => !systemBar.test(name));
     return userApps.length === 1 ? userApps[0] : undefined;
+}
+
+// A button's caption may be several layout nodes below its actual tap target.
+// Use the nearest control's labels for risk checks, never as a new permission
+// to explore a control that lacks its own stable selector.
+function controlCaptions(nodes, byRef) {
+    const captions = new Map();
+    for (const node of nodes) {
+        const text = !node.editable && (node.text || node.description);
+        const restricted = sensitive.test([node.id, node.text, node.description, node.hint].join(" "));
+        if (!text && !restricted) continue;
+        const seen = new Set();
+        for (let parent = byRef.get(node.parent); parent && !seen.has(parent); parent = byRef.get(parent.parent)) {
+            seen.add(parent);
+            if (!parent.clickable && !parent.checkable && !parent.scrollable && !parent.editable) continue;
+            if (!captions.has(parent)) captions.set(parent, { labels: [], restricted: false });
+            const caption = captions.get(parent);
+            if (text) caption.labels.push(text);
+            caption.restricted ||= restricted;
+            break;
+        }
+    }
+    return captions;
 }
 
 // Native ref, frame ID, bounds, live values and list lengths are unsuitable as page identities.
@@ -71,12 +95,16 @@ function describe(frame, bundle, local, previous) {
         active.length ? local("Selected", "选中") + " · " + cut(active.join(", "), 60) :
         errorNodes.length ? local("Validation message", "校验提示") : local("Default", "默认");
     const projected = pageView({ ...frame, nodes });
+    const modal = dialogContent(frame.nodes);
+    const captions = controlCaptions(nodes, byRef);
+    const complete = frame.quality?.complete === true && !frame.quality?.truncated;
     const entries = [];
     const existing = new Set();
     for (const view of projected.nodes) {
         // A visible background control underneath a menu is not a valid tap target.
         if (overlay.size && !overlay.has(view.ref)) continue;
         const raw = byRef.get(view.ref);
+        if (modal && !modal.has(raw)) continue;
         if (!view.pressable && !view.editable && !view.scrollable) continue;
         const commands = view.editable ? ["fill"] : [view.pressable && "press", view.scrollable && "scroll"].filter(Boolean);
         for (const command of commands) {
@@ -84,10 +112,14 @@ function describe(frame, bundle, local, previous) {
             const id = digest([stateId, command, selector || [view.type, view.label]]);
             if (existing.has(id)) continue;
             existing.add(id);
-            const childLabels = nodes.filter(n => n.parent === raw.ref).map(n => n.text || n.description || "").join(" ");
-            const label = cut(raw.text || raw.description || childLabels.trim() || view.label);
+            const caption = captions.get(raw);
+            const childLabels = caption?.labels.join(" ").trim();
+            const label = cut(raw.text || raw.description || childLabels || view.label);
             const blocked = !selector ? local("No unique selector", "缺少唯一定位") :
-                sensitive.test([raw.id, label, childLabels, raw.hint].join(" ")) ? local("Changes data or account", "涉及提交、账号或数据变更") :
+                caption?.restricted || sensitive.test([raw.id, raw.text, raw.description, raw.hint, childLabels].join(" ")) ?
+                    local("Changes data or account", "涉及提交、账号或数据变更") :
+                command === "press" && !complete && (modal || !raw.text && !raw.description) ?
+                    local("Incomplete control labels", "控件树不完整，无法核对操作文字") :
                 command === "fill" ? local("Requires explicit test input", "需要明确的测试输入") : "";
             entries.push({ id, command, label: command === "scroll" ? local("Scroll", "滚动") + " · " + label : label,
                 input: { target: selector, ...(command === "scroll" && { direction: "down" }) },
@@ -95,7 +127,7 @@ function describe(frame, bundle, local, previous) {
         }
     }
     return { id: stateId, pageId, pageLabel, route, identified: known || Boolean(sameBase), label: pageLabel + " · " + stateName,
-        complete: frame.quality?.complete === true && !frame.quality?.truncated, entries,
+        complete, entries,
         content: digest(nodes.map(n => [n.id, n.text, n.description, n.checked, n.selected])) };
 }
 
@@ -139,6 +171,9 @@ function register(report, view, frame, { live = true } = {}) {
     if (live) state.lastSeen = frame.capturedAt;
     view.entries = view.entries.map(entry => {
         const known = state.entries.find(e => e.id === entry.id);
+        // IDs survive text changes. A new risk check must override a cached
+        // candidate when we re-observe the page just before dispatch.
+        if (known && live && entry.status === "skipped") Object.assign(known, entry);
         if (known) return known;
         state.entries.push(entry);
         return entry;

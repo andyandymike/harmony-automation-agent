@@ -1,5 +1,7 @@
 "use strict";
 
+const {linkButtonLabels} = require("./controlRecording");
+
 function label(node) {
     return node.text || node.hint || node.description || node.id || node.type || node.ref;
 }
@@ -30,7 +32,7 @@ function pageView(observation, { elements = false } = {}) {
             for (const key of elementKeys(n)) counts.set(key, (counts.get(key) || 0) + 1);
         }
     }
-    return {
+    const page = {
         frameId: observation.frameId,
         capturedAt: observation.capturedAt,
         truncated: observation.quality?.truncated || false,
@@ -52,11 +54,14 @@ function pageView(observation, { elements = false } = {}) {
             scrollable: node.enabled !== false && node.scrollable === true,
         })),
     };
+    if (page.complete) linkButtonLabels(page.nodes);
+    return page;
 }
 
 function elementKeys(node) {
     const scope = node.bundleName || "";
     return [node.id && JSON.stringify([scope,"id",node.id]),
+        node.id && node.type && JSON.stringify([scope,"id",node.id,node.type]),
         node.text && JSON.stringify([scope,"text",node.text,node.type])].filter(Boolean);
 }
 
@@ -64,8 +69,8 @@ function elementSelector(node, counts) {
     const scope = node.bundleName ? {bundleName:node.bundleName} : {};
     for (const key of elementKeys(node)) {
         if (counts.get(key) !== 1) continue;
-        return JSON.parse(key)[1] === "id" ? {...scope,id:node.id} :
-            {...scope,text:node.text,...(node.type && {type:node.type})};
+        const [,field,value,type] = JSON.parse(key);
+        return {...scope,[field]:value,...(type && {type})};
     }
 }
 

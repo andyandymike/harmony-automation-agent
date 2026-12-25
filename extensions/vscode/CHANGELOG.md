@@ -1,5 +1,28 @@
 # Harmony Agent for VS Code changelog
 
+## 0.20.42
+
+- Select **Preview only** before recording to skip phone touch monitoring. **Auto** still accepts the first interaction on either screen.
+- Reuse the bundled Python process during recording. Select and verify preview controls on one fresh tree and keep the post-action check.
+- Improve rapid phone tap matching for stable controls. Explain when a tree is still loading, failed to load or has no matching control.
+- Avoid resending unchanged preview images and show long recordings in groups of 40 steps. Finish recording to see the full list.
+
+## 0.20.41
+
+- Choose **Use coordinates and don't ask again** to keep recording unmatched gestures without repeated prompts. Both the preview and phone recorder still try elements first.
+- Restore prompts above the preview at any time. The choice resets for each new recording.
+
+## 0.20.40
+
+- Pick an option by its unique label in a modal list. Covered page controls and a separate radio button no longer compete with the option text.
+- Keep the press target consistent when recording, adding a step in Elements or reselecting it in the case editor. Copying and watching still use the selected element.
+- Preserve scoped controls in assistant drafts and check nested control labels before automatic exploration.
+
+## 0.20.39
+
+- Record a clickable row even when its caption shares the same ID. The workbench uses the control type to distinguish them.
+- Locate an unnamed button by a unique text label inside it, including taps on the button padding. Ambiguous targets still require a choice before recording coordinates.
+
 ## 0.20.38
 
 - Use a single pin to watch or unwatch a property in Elements. Undo restores the last removal. Add checks in the case editor. Existing checks are preserved.

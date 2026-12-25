@@ -71,6 +71,93 @@ test("runs a goal, checks a real property, and returns replayable evidence-based
     assert.deepEqual(ctx.events.at(-1), { type: "answer", text: "AI assessment · The English option was present." });
 });
 
+test("the assistant keeps a shared-ID row separate from its caption for taps and checks", async () => {
+    const page = screen("choice", [
+        { type: "Row", id: "option", checkable: true, checked: false },
+        { type: "Text", id: "option", parent: "@e1~choice", text: "Example", clickable: false },
+    ]);
+    const selector = { bundleName: "example.app", id: "option", type: "Row" };
+    const ctx = fixture(page, (cmd, input) => {
+        if (cmd === "wait") {
+            assert.deepEqual(input.target, selector);
+            return { assertion: { status: "passed" }, observation: page };
+        }
+        assert.deepEqual(input.target, { ref: "@e1~choice" });
+        return { action: { dispatched: "acknowledged" }, observation: page };
+    });
+    const {draft} = await runPhoneTask({ ...ctx, ask: planned(
+        { action: "check", node: 1, property: "checked", equals: false },
+        { action: "press", node: 1 }, { action: "done", text: "Inspected the option" }) });
+    assert.deepEqual(draft.steps.map(s => s.input.target), [selector, selector]);
+    for (const controls of [draft.start, draft.end]) {
+        assert.deepEqual(controls.find(c => c.ref === "@e1~choice").selector, selector);
+        assert(!controls.some(c => c.attributes));
+    }
+});
+
+test("assistant saves a scoped nested caption for a button or caption tap, and rejects overlap", async () => {
+    const bounds = { left: 0, top: 0, right: 100, bottom: 30 };
+    const page = screen("tools", [
+        { bounds },
+        { type: "Stack", parent: "@e1~tools", bounds, clickable: false },
+        { type: "Text", parent: "@e2~tools", text: "Tools", clickable: false,
+            bounds: { left: 40, top: 10, right: 60, bottom: 20 } },
+        { type: "Text", text: "Tools", clickable: false },
+    ]);
+    for (const node of [1, 3]) {
+        const ctx = fixture(page, (cmd, input) => {
+            assert.equal(cmd, "press");
+            assert.deepEqual(input.target, { ref: "@e" + node + "~tools" });
+            return { action: { dispatched: "acknowledged" }, observation: menu };
+        });
+        const ask = () => planned({ action: "press", node }, { action: "done", text: "Tools" });
+        const {draft} = await runPhoneTask({ ...ctx, ask: ask() });
+        assert.deepEqual(draft.steps[0].input.target, { bundleName: "example.app", type: "Text", text: "Tools",
+            within: { bundleName: "example.app", type: "Button", clickable: true } });
+        const overlaid = fixture(screen("tools", [...page.nodes, { bounds, id: "overlay" }]));
+        await assert.rejects(runPhoneTask({ ...overlaid, ask: ask() }), /proposed operation/);
+        assert(!overlaid.calls.some(c => c.command === "press"));
+    }
+    for (const quality of [{complete: false}, {complete: true, truncated: true}]) {
+        const ctx = fixture({...page,quality}, () => ({ action: { dispatched: "acknowledged" }, observation: menu }));
+        const result = await runPhoneTask({ ...ctx, ask: planned({action:"press",node:1},{action:"done",text:"Tools"}) });
+        assert.equal(result.draft, undefined);
+    }
+});
+
+test("a modal hides background refs and rejects taps on its surface, title and unnamed controls", async () => {
+    const bounds = {left:0,top:0,right:100,bottom:100}, parent = "@e3~dialog";
+    const page = screen("dialog", [
+        {id:"covered",bounds}, {type:"Text",text:"Old title",clickable:false,bounds},
+        {type:"Dialog",bounds},
+        {type:"Stack",parent,bounds,clickable:false},
+        {type:"Column",parent:"@e4~dialog",bounds},
+        {type:"Text",parent,text:"Modal title",clickable:false,bounds:{...bounds,bottom:10}},
+        {parent,bounds:{...bounds,top:30,bottom:40}},
+        {parent,id:"close",bounds:{...bounds,top:70}},
+    ]);
+    for (const node of [1,2,3,5,6,7]) {
+        const ctx = fixture(page);
+        await assert.rejects(runPhoneTask({...ctx,ask:planned({action:"press",node})}),/proposed operation/);
+        assert(!ctx.calls.some(c=>c.command==="press"));
+    }
+    // A valid close button on top of the dismiss surface is still actionable.
+    page.nodes[5].parent=page.nodes[6].parent=page.nodes[7].parent="@content";
+    page.nodes.push({ref:"@content",bundleName:"example.app",type:"Column",parent:"@e4~dialog",bounds});
+    const ctx = fixture(page, (cmd,input) => {
+        assert.equal(cmd,"press");
+        assert.deepEqual(input.target,{ref:"@e8~dialog"});
+        return {action:{dispatched:"acknowledged"},observation:menu};
+    });
+    const decide=planned({action:"press",node:8},{action:"done",text:"Closed"});
+    const {draft}=await runPhoneTask({...ctx,ask:prompt=>{
+        assert.doesNotMatch(prompt,/covered|Old title/);
+        return decide(prompt);
+    }});
+    assert(!draft.start.some(n=>n.id==="covered" || n.text==="Old title"));
+    assert.equal(draft.steps[0].input.target.id,"close");
+});
+
 test("hands off a retained replay from the same workbench before reading or acting", async () => {
     const workbenchSession = "vscode-workbench";
     let owner = workbenchSession;

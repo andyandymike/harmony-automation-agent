@@ -72,8 +72,18 @@ body.vscode-light #live-device {
     #live-device .recording-options button[aria-pressed="true"] { outline: 1px solid Highlight; }
 }
 #live-device #recording-notice { color:var(--monitor-muted); font-size:11px; margin:0; }
+#live-device #coordinate-fallback { color:var(--monitor-muted); font-size:12px; line-height:1.5; }
+#live-device #restore-coordinate-prompts {
+    color:var(--monitor-ink); background:transparent; border:0; padding:0 2px;
+    text-decoration:underline; text-underline-offset:2px; font:inherit;
+}
 #live-device .preview-actions { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
 #live-device #preview-connection { margin-inline-start:auto; }
+#live-device #record-source {
+    width:auto; max-width:100%; min-height:26px; border-radius:4px; padding-block:2px;
+    color:var(--monitor-muted); background-color:var(--monitor-bg); border:1px solid var(--monitor-line);
+    font:inherit; font-size:12px;
+}
 #live-device #record, #live-device #preview-connection {
     display: inline-flex; align-items: center; justify-content: center; gap: 5px; white-space: nowrap;
     min-height: 30px; padding: 3px 8px; font: inherit; font-size: 12px; line-height: 1.25;
