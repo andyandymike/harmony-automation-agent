@@ -6,13 +6,13 @@ An open-source toolkit for observing, operating, and verifying HarmonyOS apps th
 
 The project provides a Python CLI, a portable Agent Skill, and an optional local stdio MCP adapter. They share a model-free runtime built on the Python standard library; no Appium server, visual model, or model API key is required.
 
-**0.1.0a10 is a local development alpha.** See [compatibility](docs/compatibility.md) for tested environments, [alpha9 validation](docs/validation-alpha9.md) for earlier results, and the [changelog](CHANGELOG.md) for version history.
+**0.1.0a11 is a local development alpha.** See [compatibility](docs/compatibility.md) for tested environments, [alpha9 validation](docs/validation-alpha9.md) for earlier results, and the [changelog](CHANGELOG.md) for version history.
 
 ## What it does
 
 - Inspect native UI trees, locate controls, and return compact or semantic page views.
 - Open apps, press controls, scroll, enter text, and verify observable results.
-- Execute bounded plans with conditions, loops and explicit completion goals.
+- Execute bounded plans with conditions, loops, recorded gestures and explicit completion goals.
 - Finish a known workflow with one `execute` call, including initial checks, final verification and session cleanup.
 - Bind live page values inside known workflows, without a model turn for every value read or page transition.
 - Save local execution records and inspect frozen evidence without contacting the device.
