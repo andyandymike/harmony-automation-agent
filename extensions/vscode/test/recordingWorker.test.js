@@ -113,6 +113,70 @@ function button(frame) {
         locator:{type:"Button",text:"Increment"}};
 }
 
+test("recordedLayout normalizes private Unicode observations without changing live refs or contacting HDC",t=>offline(t,async(worker,events,flag,root)=>{
+    const session=path.join(root,"state","sessions","test-session.json");
+    const before=fs.readFileSync(session,"utf8");
+    const initial=events();
+    flag("disconnected");
+    const text="选择\n付款方式 📱";
+    const layout={attributes:{type:"root",bundleName:"fixture.app",hostWindowId:"7"},children:[
+        {attributes:{type:"Button",key:"fixture.pay",text,bounds:"[10,20][90,60]",clickable:"true"}},
+    ]};
+    const decode=()=>worker.request("recordedLayout",{layout},()=>assert.fail("unexpected selection"));
+    const {observation}=await decode();
+    assert.deepEqual(Object.keys(observation).sort(),["frameId","nodes","quality"]);
+    assert.equal(observation.quality.complete,true);
+    assert.equal(observation.quality.truncated,false);
+    assert.equal(observation.nodes.length,2);
+    const [parent,child]=observation.nodes;
+    assert.equal(child.parent,parent.ref);
+    assert.equal(child.text,text);
+    assert.equal(child.id,"fixture.pay");
+    assert.equal(child.bundleName,"fixture.app");
+    assert.equal(child.hostWindowId,"7");
+    assert.equal(child.clickable,true);
+    assert.deepEqual(child.bounds,{left:10,top:20,right:90,bottom:60});
+    assert.notEqual(observation.frameId,JSON.parse(before).frame.frameId);
+    const second=await decode();
+    assert.notEqual(second.observation.frameId,observation.frameId);
+    assert.notEqual(second.observation.nodes[1].ref,child.ref);
+    assert.deepEqual(events(),initial);
+    assert.equal(fs.readFileSync(session,"utf8"),before);
+    assert.equal(fs.existsSync(path.join(root,"state","traces","test-session.ndjson")),false);
+},"hdc"));
+
+test("recordedLayout streams a valid UTF-8 layout over 1 MiB and keeps the next request separate",t=>offline(t,async(worker,events)=>{
+    const text="测试".repeat(180000)+"尾";
+    const layout={attributes:{type:"Text",text}};
+    assert.ok(Buffer.byteLength(JSON.stringify(layout))>1024*1024);
+    const [large,small]=await Promise.all([
+        worker.request("recordedLayout",{layout}),
+        worker.request("recordedLayout",{layout:{attributes:{type:"Text",text:"下一帧"}}}),
+    ]);
+    assert.equal(large.observation.quality.complete,true);
+    assert.ok(large.observation.nodes[0].text===text);
+    assert.equal(small.observation.nodes[0].text,"下一帧");
+    assert.deepEqual(events(),["read"]);
+}));
+
+test("recordedLayout rejects malformed, partial, empty and oversized trees without losing the pipe",t=>offline(t,async(worker,events,flag,root)=>{
+    const session=path.join(root,"state","sessions","test-session.json");
+    const before=fs.readFileSync(session,"utf8");
+    const initial=events();
+    flag("disconnected");
+    for (const layout of [null,[],{error:"private content"},{type:"root",children:[null]},
+        {type:"root",children:Array(5000).fill({type:"Text"})}]) {
+        await assert.rejects(worker.request("recordedLayout",{layout}),{
+            code:"INVALID_LAYOUT",dispatched:"no",message:"Invalid recorded layout.",
+        });
+    }
+    const {observation}=await worker.request("recordedLayout",{layout:{type:"Button"}});
+    assert.equal(observation.nodes[0].type,"Button");
+    assert.deepEqual(events(),initial);
+    assert.equal(fs.readFileSync(session,"utf8"),before);
+    assert.equal(fs.existsSync(path.join(root,"state","traces","test-session.ndjson")),false);
+},"hdc"));
+
 test("bundled press and preparePress check boot on their first full tree only",t=>offline(t,async(worker,events,flag,root)=>{
     const initial=["devices","boot","read"];
     assert.deepEqual(events(),initial);

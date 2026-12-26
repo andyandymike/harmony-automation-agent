@@ -33,7 +33,7 @@ class RecordingSource {
     }
 
     async complete(draft) {
-        if (!this.automatic.delete(draft) || !draft.steps.length || draft.uncertain || draft.phoneUnavailable) return;
+        if (!this.automatic.delete(draft) || !draft.steps.length || draft.uncertain || draft.phoneUnavailable || draft.phoneWarning) return;
         // Choosing automatic explicitly opts out of learning, even after many
         // subsequent sessions that happened to start in the preview.
         if (this.preference === "auto" || this.preference === "preview") return;

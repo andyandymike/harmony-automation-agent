@@ -68,7 +68,7 @@ async function previewHarness(t) {
     }
     function node(id) {
         return {
-            id, ...eventTarget(), dataset:{}, children:[], value:"", span:{},
+            id, ...eventTarget(), dataset:{}, style:{}, children:[], value:"", span:{},
             // A synthetic solid color survives the scaled bodySample draw.
             getContext(){return {
                 drawImage:image=>{ this.shade=image.shade; },
@@ -108,11 +108,74 @@ test("live preview", async t => {
         context=>checkStartup(context,preview));
     await t.test("recording starts with elements and supports manual mode changes before and during a recording",
         () => checkRecordingModes(preview));
+    await t.test("pause and resume stay separate from pending decisions and background verification",async()=>{
+        const {nodes,update,messages}=preview;
+        const pause=nodes["record-pause"];
+        const phone={connected:true,device:"A",devices:["A"],recording:true,draftLocation:"auto",draftFormat:"controls"};
+        for (const lang of ["en","zh-CN"]) {
+            const t=messagesFor(lang);
+            update(lang,phone);
+            assert.equal(pause.hidden,false);
+            assert.equal(pause.span.textContent,t.recordPause);
+            messages.length=0;
+            pause.handlers.click();
+            await new Promise(setImmediate);
+            assert.deepEqual(messages,[{channel:"live",type:"pauseRecord",epoch:9}]);
+            update(lang,{...phone,pausePhase:"pausing",busy:true,phoneStatus:"recordingPhoneClosing"});
+            assert.equal(nodes.status.textContent,t.recordPausing);
+            assert.equal(nodes["recording-notice"].textContent,t.recordPauseWait);
+            assert.ok(pause.disabled && nodes.record.disabled);
+            update(lang,{...phone,paused:true});
+            assert.equal(nodes.status.textContent,t.recordPaused);
+            assert.equal(nodes["recording-notice"].textContent,t.recordPausedHint);
+            assert.equal(pause.span.textContent,t.recordResume);
+            assert.ok(!pause.disabled && !nodes.record.disabled);
+            assert.ok(nodes.home.disabled && nodes["record-coordinates-mode"].disabled);
+            assert.equal(nodes.screen.dataset.touch,"false");
+            pause.handlers.click();
+            await new Promise(setImmediate);
+            assert.deepEqual(messages.at(-1),{channel:"live",type:"resumeRecord",epoch:9});
+            update(lang,{...phone,paused:true,pausePhase:"resuming",busy:true});
+            assert.equal(nodes.status.textContent,t.recordResuming);
+            assert.equal(nodes["recording-notice"].textContent,t.recordResumeWait);
+            update(lang,{...phone,recording:false,phoneStatus:"recordingPhoneVerifying"});
+            assert.equal(nodes.status.textContent,t.recordingPhoneVerifying);
+            assert.ok(pause.hidden);
+        }
+    });
+    await t.test("preview taps get local feedback before dispatch in both ordinary and recording modes",async context=>{
+        const {nodes,update,messages,receive}=preview;
+        const canvas=nodes.screen;
+        canvas.getBoundingClientRect=()=>({left:5,top:12,width:300,height:200});
+        canvas.setPointerCapture=()=>{};
+        nodes.stage.getBoundingClientRect=()=>({left:0,top:8});
+        global.createImageBitmap=async()=>({width:100,height:200,close(){}});
+        context.after(()=>{delete global.createImageBitmap;delete nodes.stage.getBoundingClientRect;});
+        const phone={connected:true,device:"A",devices:["A"],streaming:true};
+        for (const recording of [false,true]) {
+            update("en",{...phone,recording,...(recording&&{draftLocation:"preview",draftFormat:"controls"})});
+            receive({type:"frame",epoch:9,geometry:1,width:100,height:200,imageId:1});
+            await new Promise(setImmediate);
+            messages.length=0;
+            const tap={clientX:130,clientY:52,button:0,pointerId:1,pointerType:"mouse",preventDefault(){}};
+            canvas.handlers.pointerdown({...tap,timeStamp:10});
+            assert.equal(nodes["tap-feedback"].hidden,false);
+            assert.equal(nodes["tap-wave"].hidden,false);
+            assert.equal(nodes["tap-wave"].style.left,"130px");
+            assert.equal(nodes["tap-wave"].style.top,"44px");
+            canvas.handlers.pointercancel(tap);
+            assert.equal(nodes["tap-feedback"].hidden,true);
+            assert.deepEqual(messages,[]);
+        }
+        update("en",{});
+    });
     await t.test("inline recording choices are scoped to the pending request and a missed receipt is a separate decision",()=>{
         const {nodes,update,messages}=preview;
         const yes=nodes["decision-yes"], no=nodes["decision-no"], remember=nodes["decision-remember"];
         const phone={connected:true,device:"A",devices:["A"],recording:true,draftLocation:"preview",draftFormat:"controls"};
         update("zh-CN",{...phone,busy:true,decision:{id:"one",action:"Tap",issue:"recordingOverlap"}});
+        assert.equal(nodes.status.textContent,messagesFor("zh-CN").recordDecisionPending);
+        assert.equal(nodes["record-pause"].disabled,true);
         assert.equal(no.focused,true);
         assert.equal(yes.disabled,false);
         remember.checked=true;
@@ -123,6 +186,8 @@ test("live preview", async t => {
         no.handlers.click();
         assert.deepEqual(messages.pop(),{channel:"live",type:"recordDecision",id:"two",answer:"cancel"});
         update("zh-CN",{...phone,uncertain:"lost"});
+        assert.equal(nodes.status.textContent,messagesFor("zh-CN").recordOutcomePending);
+        assert.equal(nodes["record-pause"].disabled,true);
         assert.ok(nodes.record.disabled && nodes["decision-option"].hidden);
         yes.handlers.click();
         assert.deepEqual(messages.pop(),{channel:"live",type:"recordOutcome",id:"lost",happened:true});

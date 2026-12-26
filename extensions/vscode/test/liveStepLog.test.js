@@ -45,7 +45,8 @@ test("recording presents confirmed steps before the optional phone controls in b
         assert.ok(render().includes(t.checkDevice));
         assert.match(render(),/<details id="rec-control-panel"[^>]* open>/);
         assert.doesNotMatch(render(),/id="control-filter"/);
-        for (const variant of [{location:"phone"},{location:"auto"},{stepFormat:"coordinates"},{uncertain:"pending"}]) {
+        for (const variant of [{location:"phone"},{location:"phone",phoneStatus:"recordingLayoutUnavailable"},
+            {location:"phone",stepFormat:"coordinates"},{location:"auto"},{stepFormat:"coordinates"},{uncertain:"pending"}]) {
             const draft={...model.draft,...variant};
             const output=recordingSections({draft},t,{word,button});
             assert.match(output,/id="live-step-log"/);
@@ -53,6 +54,9 @@ test("recording presents confirmed steps before the optional phone controls in b
             assert.equal(output.includes('id="rec-pending-step"'),draft.location!=="phone" && !draft.uncertain);
             assert.equal(output.includes('id="rec-next-step"'),draft.location==="auto");
             assert.equal(output.includes(t.scopedPhone),draft.location==="phone");
+            assert.equal(output.includes(t.recordingPhoneWait),
+                draft.location==="phone" && draft.stepFormat==="controls" && !draft.phoneStatus);
+            assert.equal(output.includes(t.recordingLayoutUnavailable),!!draft.phoneStatus);
         }
     }
 });

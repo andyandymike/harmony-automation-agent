@@ -51,9 +51,10 @@ export function recordingSections(model, t, {word, button, previewHidden, filter
     const n=draft.steps.length;
     const count=html(t.counter.replace("{n}",n));
     const heading=n ? "h2" : "h1";
-    const controls=draft.location==="preview" && draft.stepFormat==="controls" && !draft.uncertain;
+    const paused=draft.paused || draft.pausePhase;
+    const controls=!paused && draft.location==="preview" && draft.stepFormat==="controls" && !draft.uncertain;
     // Keep both provisional rows outside the count and the paged log.
-    const pending=draft.location==="phone" || draft.uncertain ? "" :
+    const pending=paused || draft.location==="phone" || draft.uncertain ? "" :
         `<div id="rec-pending-step" role="status" aria-atomic="true" hidden data-base="${n}"
             data-finding="${word("Finding element…","正在识别元素…")}"
             data-executing="${word("Executing…","正在执行…")}"
@@ -72,7 +73,8 @@ export function recordingSections(model, t, {word, button, previewHidden, filter
         <div id="live-log-pages"></div>
         <div id="live-step-log" role="region" aria-labelledby="live-log-heading" tabindex="0">${n ? "" : placeholder}</div>
         ${pending}${next}
-        ${draft.location==="phone" ? `<small class="native-note">${html(t.scopedPhone)}</small>` : ""}
+        ${paused ? !previewHidden ? "" : `<small class="native-note">${html(draft.pausePhase==="resuming" ? t.recordResumeWait : draft.pausePhase ? t.recordPauseWait : t.recordPausedHint)}</small>` : draft.location==="phone" ? `<small class="native-note">${html(t.scopedPhone)}${draft.stepFormat==="controls" ?
+            " "+html(draft.phoneStatus==="recordingLayoutUnavailable" ? t.recordingLayoutUnavailable : t.recordingPhoneWait) : ""}</small>` : ""}
     </section>
     ${controls ? `<details id="rec-control-panel" class="control-section"${previewHidden || !page ? " open" : ""}>
         <summary>${html(t.controls)}</summary>
@@ -92,7 +94,7 @@ export function recordingSections(model, t, {word, button, previewHidden, filter
 export function syncRecordingInputs(pending,t) {
     const preview=document.getElementById("live-preview")?.dataset;
     const inputs=document.getElementById("rec-control-inputs");
-    if (inputs) inputs.disabled=pending ?? ["processing","syncing"].includes(preview?.recordState);
+    if (inputs) inputs.disabled=pending ?? ["processing","syncing","paused","pausing","resuming"].includes(preview?.recordState);
     const row=document.getElementById("rec-pending-step");
     if (!row) return;
     // A busy host may be refreshing controls or stopping the recorder.

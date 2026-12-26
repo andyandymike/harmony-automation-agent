@@ -2,6 +2,8 @@
 
 const { openLiveDisplay } = require("./liveDisplay");
 const { preparePress, PressFrames } = require("./recordingPipeline");
+const { RecordingInspector } = require("./recordingInspector");
+const { setRecordingPaused } = require("./recordingPause");
 const { controlTarget } = require("./controlRecording");
 const { pageView } = require("./model");
 const { validateGesture } = require("./deviceRecorder");
@@ -61,6 +63,7 @@ class LiveDevicePanel {
         this.screenRevision = Symbol();
         this.sessions = new Map();
         this.retiredSessions = [];
+        this.inspectorHints = new RecordingInspector();
     }
 
     focus() {
@@ -79,7 +82,7 @@ class LiveDevicePanel {
         const feed=this.feed;
         if (feed?.geometry && page?.frameId && page.complete && !page.truncated && revision===this.screenRevision) {
             feed.previousControls=undefined;
-            feed.controls={revision,epoch:feed.epoch,frameId:page.frameId,bar:systemBarBottom(page,feed)};
+            feed.controls={revision,epoch:feed.epoch,frameId:page.frameId,bar:systemBarBottom(page,feed),pairedAt:performance.now()};
         }
     }
 
@@ -211,7 +214,7 @@ class LiveDevicePanel {
 
     stopRetry() {
         clearTimeout(this.retryTimer);
-        this.retryTimer=undefined;
+        this.retryTimer=this.retryAt=undefined;
     }
 
     retryDisplay(device) {
@@ -219,16 +222,22 @@ class LiveDevicePanel {
         const wait=[1000,2500,5000][this.retryCount||0];
         if (!wait) return;
         this.retryCount=(this.retryCount||0)+1;
+        this.retryAt=Date.now()+wait;
         this.retryTimer=setTimeout(()=>{
-            this.retryTimer=undefined;
+            this.retryTimer=this.retryAt=undefined;
             const b=this.workbench,s=b.state;
-            if (!this.error || this.stopped || !this.panel.visible || s.device!==device || !s.devices.includes(device) ||
-                s.deviceDisconnected || s.draft || s.busy || s.deviceLookupError || b.networks.activeCapture) return;
+            if (this.stopped || !this.panel.visible) return;
+            if (!this.error || s.device!==device || !s.devices.includes(device) ||
+                s.deviceDisconnected || s.draft || s.busy || s.deviceLookupError || b.networks.activeCapture) {
+                b.publish();
+                return;
+            }
             this.error=undefined;
-            this.sync();
+            b.publish();
             void b.ensureInspector();
         },wait);
         this.retryTimer.unref?.();
+        this.workbench.publish();
     }
 
     sync() {
@@ -241,8 +250,11 @@ class LiveDevicePanel {
             this.error = undefined;
         }
         const connected = state.devices.includes(this.device);
+        const paused = Boolean(state.recording && (state.draft?.paused || state.draft?.pausePhase));
+        const pauseChanged = Boolean(this.paused) !== paused;
         if (this.feed && (!this.workbench.recordingControls || !state.recording ||
             this.feed.warm?.draft && state.draft!==this.feed.warm.draft)) {
+            this.inspectorHints.cancel();
             this.feed.warm=this.feed.hover=this.feed.lookup=this.feed.nextTap=undefined;
         }
         const available = connected && !state.deviceDisconnected;
@@ -259,17 +271,25 @@ class LiveDevicePanel {
         if (this.feed?.device !== wanted) {
             this.retire();
             if (wanted) this.feed = { device: wanted, epoch: this.epoch, geometry: 0 };
-        } else if (this.feed && (Boolean(this.picking) !== picking || (this.loading && !loading))) {
+        } else if (this.feed && (pauseChanged || Boolean(this.picking) !== picking || (this.loading && !loading))) {
+            this.inspectorHints.cancel();
             // Keep the reader, but invalidate gestures and frames from the previous mode.
+            const controls = this.feed.controls;
             this.feed.epoch = ++this.epoch;
             this.feed.geometry = 0;
             this.feed.first = undefined;
             this.feed.refresh = this.feed.minimumImage = this.feed.controlImage = undefined;
             this.feed.receipt = this.feed.lookup = this.feed.warm = this.feed.hover = this.feed.nextTap = undefined;
             this.feed.controls = this.feed.previousControls = undefined;
+            // Resume has already read a new tree. Retain its pairing only
+            // while the preview remained unchanged across that fresh read.
+            const page=this.workbench.capture?.page || state.page;
+            if (pauseChanged && !paused && state.recording && controls?.revision===this.screenRevision &&
+                controls.frameId===page?.frameId) this.feed.controls={...controls,epoch:this.epoch};
             this.requestedFrame = undefined;
         }
         this.picking = picking;
+        this.paused = paused;
         this.loading = loading;
         void this.panel.webview.postMessage({
             type: "state", epoch: this.epoch, streaming: Boolean(this.feed && !picking), connectionPhase,
@@ -280,15 +300,18 @@ class LiveDevicePanel {
             device: this.device, devices: state.devices, connected, picking, casePicking, tool: state.tool, busy: Boolean(state.busy),
             caseEditing: Boolean(state.caseReview), caseExploration, focusPreview: Boolean(this.focusPreview),
             recording: Boolean(state.recording), draftLocation: state.draft?.location, draftFormat: state.draft?.stepFormat,
+            paused:Boolean(state.draft?.paused),pausePhase:state.draft?.pausePhase,
+            pauseWarning:paused && Boolean(state.draft?.phoneWarning),
             controlImage:state.recording ? this.feed?.controlImage : undefined,
             recordSource:this.workbench.recordingSource?.value || "auto",
             autoCoordinates: Boolean(state.recording && state.draft?.autoCoordinates),
             decision:this.decision?.prompt, uncertain:state.draft?.uncertain,
             review:review ? {id:review.id,revision:state.draft.stepRevision||0,point:review.point,
                 hasImage:review.hasImage,selected:review.choices.find(c=>c.id===review.selected)?.bounds} : undefined,
-            phonePending:state.recording && state.draft?.location==="phone" &&
+            phonePending:state.recording && !paused && state.draft?.location==="phone" &&
                 !state.draft.autoCoordinates && state.draft.steps.some(s=>s.capture==="pending"),
             phoneRecordingUnavailable: Boolean(state.draft?.phoneUnavailable),
+            phoneStatus:state.draft?.phoneStatus,
             steps: state.draft?.steps.length, language, text,
             aiProvider: this.workbench.aiProvider, copilotModel: this.workbench.copilotModel, activeCopilotModel:this.workbench.activeCopilotModel,
             organizingCase: Boolean(state.caseReview?.organization?.working),
@@ -308,6 +331,7 @@ class LiveDevicePanel {
 
     retire() {
         this.stopRetry();
+        this.inspectorHints.cancel();
         this.cancelDecision();
         const feed = this.feed;
         this.feed = undefined;
@@ -365,7 +389,7 @@ class LiveDevicePanel {
             }
             case "keepPhonePositions": {
                 const draft=bench.state.draft;
-                if (bench.state.recording && draft?.location==="phone" && draft.deferred &&
+                if (bench.state.recording && !this.paused && draft?.location==="phone" && draft.deferred &&
                     !bench.state.busy && message.epoch===this.epoch && message.count===draft.steps.length &&
                     draft.steps.some(s=>s.capture==="pending")) {
                     for (const step of draft.steps) if (step.capture==="pending") step.capture="position";
@@ -398,12 +422,21 @@ class LiveDevicePanel {
                 if (message.device && message.device !== bench.state.device) return;
                 bench.reviewAITask(message.id);
                 break;
+            case "pauseRecord": case "resumeRecord":
+                if (message.epoch!==undefined && message.epoch!==this.epoch) return;
+                await bench.perform(()=>setRecordingPaused(bench,message.type==="pauseRecord"),
+                    {runtime:false,operation:message.type});
+                break;
             case "stopRecord":
+                if (bench.capture) {
+                    await bench.finishPhoneDraft();
+                    break;
+                }
                 await bench.perform(async () => {
                     if (!bench.state.recording) return;
                     bench.state.tool = "recordings";
                     await bench.stopRecording();
-                });
+                },{operation:"stopRecord"});
                 break;
             case "disconnect": case "reconnect":
                 await this.changeConnection(message);
@@ -449,9 +482,9 @@ class LiveDevicePanel {
         if (epoch !== this.epoch || device !== state.device || !state.devices.includes(device) || state.busy) return;
         if (type === "disconnect") {
             if (!state.deviceDisconnected && !state.recording)
-                await bench.perform(() => bench.disconnectDevice(device,this));
+                await bench.perform(() => bench.disconnectDevice(device,this),{operation:type});
         } else if (state.deviceDisconnected) {
-            await bench.perform(() => bench.reconnectDevice(device,this));
+            await bench.perform(() => bench.reconnectDevice(device,this),{operation:type});
         } else if (this.error) {
             this.error = undefined;
             this.sync();
@@ -466,7 +499,7 @@ class LiveDevicePanel {
     }
 
     async select(action) {
-        const error = await this.workbench.perform(action);
+        const error = await this.workbench.perform(action,{operation:"reconnect"});
         if (error) {
             this.error = error;
             this.sync();
@@ -646,32 +679,61 @@ class LiveDevicePanel {
         const feed=this.feed, bench=this.workbench;
         const {draft}=bench.state;
         if (!feed?.geometry || feed.epoch!==epoch || feed.geometry!==geometry || imageId!==feed.imageId ||
+            bench.state.device!==feed.device || bench.state.deviceDisconnected ||
             feed.refresh || this.input || this.picking || this.decision || !this.panel.visible || bench.state.busy ||
             !bench.recordingControls || !["preview","auto"].includes(draft?.location) || draft.uncertain || !point ||
             !Number.isSafeInteger(hoverId) || hoverId<1 ||
             !Number.isInteger(point.x) || !Number.isInteger(point.y) || point.x<0 || point.y<0 ||
             point.x>=feed.width || point.y>=feed.height) return;
-        const reply=(status,bounds)=>void this.panel.webview.postMessage({
-            type:"hoverResult",epoch,geometry,imageId,hoverId,status,...(bounds && {bounds}),
+        const reply=(status,bounds,watch)=>void this.panel.webview.postMessage({
+            type:"hoverResult",epoch,geometry,imageId,hoverId,status,...(bounds && {bounds}),...(watch && {watch:true}),
         });
-        const show=page=>{
-            const pick=this.cachedPressTarget(page,point) ?? controlTarget(page,"press",point);
+        const show=(page,watch,pick=this.cachedPressTarget(page,point) ?? controlTarget(page,"press",point))=>{
             feed.hover={page,x:point.x,y:point.y,pick};
             const box=pick.owner?.bounds || pick.node?.bounds;
             if (pick.node && validBox(box,feed,0) && pick.node.visible!==false && pick.owner?.attributes?.enabled!==false) {
-                reply("element",box);
+                reply("element",box,watch);
                 return true;
             }
             reply(["recordingOverlap","recordingPickControl","recordingAmbiguous"].includes(pick.issue) ? "ambiguous" : "unknown");
         };
         const current=()=>this.feed===feed && this.panel.visible && feed.epoch===epoch && feed.geometry===geometry &&
             feed.imageId===imageId && bench.state.draft===draft && bench.recordingControls &&
-            !bench.state.busy && !this.input && !this.decision && !draft.uncertain && feed.hoverId===hoverId;
+            !bench.state.busy && !this.input && !this.decision && !draft.uncertain && feed.hoverId===hoverId &&
+            !feed.refresh && !this.picking && !bench.state.deviceDisconnected && bench.state.device===feed.device;
         feed.hoverId=hoverId;
-        const source=draft.location==="auto" ? bench.capture?.page : bench.state.page;
+        const location=draft.location;
+        const source=location==="auto" ? bench.capture?.page : bench.state.page;
         const page=this.pairedControls(source,this.screenRevision,point) ||
             (feed.warm?.imageId===imageId && feed.warm.page);
-        const known=page && show(page);
+        // An unpaired preview can show a possible outline while UiTest reads
+        // the page. For older paired images watch for a changed modal/target.
+        // This channel cannot populate feed.hover, feed.warm, or any tap state.
+        let hint,waiting=false,finished=false;
+        const pick=page ? this.cachedPressTarget(page,point) ?? controlTarget(page,"press",point) : undefined;
+        if (userMove===true && source && (!page ||
+            (page===source && (feed.controls?.bodyOnly || performance.now()-feed.controls?.pairedAt>1000))) &&
+            (!bench.recordingWorker || bench.recordingWorker.device===feed.device) &&
+            bench.config?.get("recordingInspectorHints",true)===true) {
+            try {
+                const previous=pick?.owner?.bounds || pick?.node?.bounds;
+                hint=this.inspectorHints.lookup({feed,page:source,point,previous,hdcPath:projectHdc(bench)});
+            } catch { /* A missing optional reader cannot delay the normal worker. */ }
+        }
+        const known=page && show(page,Boolean(hint),pick);
+        hint?.then(result=>{
+            if (finished || !current() || location!==draft.location ||
+                source!==(location==="auto" ? bench.capture?.page : bench.state.page) ||
+                bench.config.get("recordingInspectorHints",true)!==true) return;
+            if (result && (!page || (known && result.status==="changed"))) reply(result.status,result.bounds);
+            else if (!page && !waiting) reply("unknown");
+        });
+        const finish=tree=>{
+            finished=true;
+            if (!current() || (page && !hint)) return;
+            if (tree) show(tree);
+            else if (!page) reply("unknown");
+        };
         // The lookup reads the whole page. Follow a new highlighted target
         // on that same page only after another actual pointer move.
         if (userMove && known && feed.warm?.page===page && feed.warm.imageId===imageId)
@@ -681,19 +743,20 @@ class LiveDevicePanel {
         // Native touch monitoring owns UiTest until automatic mode resolves.
         if (draft.location!=="preview" || !worker || worker.closed || worker.device!==feed.device ||
             feed.warm?.imageId===imageId || worker.pending || !userMove || (page && !known)) {
-            if (!page && feed.warm?.imageId===imageId && feed.warm.claim.available())
-                feed.warm.show=tree=>{ if (current()) tree ? show(tree) : reply("unknown"); };
-            else if (!page) reply("unknown");
+            if ((!page || hint) && feed.warm?.imageId===imageId && feed.warm.claim.available()) {
+                waiting=true;
+                feed.warm.show=finish;
+            } else if (!page && !hint) reply("unknown");
             return;
         }
-        const warm={draft,imageId,worker,at:performance.now(),x:point.x,y:point.y,page,
-            show:tree=>{ if (!page && current()) tree ? show(tree) : reply("unknown"); }};
+        waiting=true;
+        const warm={draft,imageId,worker,at:performance.now(),x:point.x,y:point.y,page,show:finish};
         feed.warm=warm;
         warm.claim=preparePress(worker,observation=>{
             if (this.feed!==feed || feed.warm!==warm || feed.imageId!==imageId || bench.state.draft!==draft) return;
             const tree=observation && pageView(observation,{elements:true});
             if (tree?.complete && !tree.truncated) warm.page=tree;
-            warm.show(warm.page);
+            warm.show(tree?.complete && !tree.truncated ? tree : undefined);
             warm.show=undefined;
         });
     }
@@ -728,7 +791,10 @@ class LiveDevicePanel {
         const current = () => Boolean(feed?.geometry && this.feed === feed && this.panel.visible && !this.picking && !this.loading &&
             feed.epoch === message.epoch && feed.geometry === message.geometry);
         let error = this.workbench.text.liveChanged;
-        if (this.input) {
+        if (draft?.paused || draft?.pausePhase) {
+            error = draft.pausePhase==="resuming" ? this.workbench.text.recordResuming :
+                draft.pausePhase==="pausing" ? this.workbench.text.recordPausing : this.workbench.text.recordPaused;
+        } else if (this.input) {
             error = this.workbench.text.deviceBusy;
         } else if (current()) {
             let revision=this.screenRevision;
@@ -789,7 +855,7 @@ class LiveDevicePanel {
                     if (!current() || state.draft!==draft || !this.workbench.recordingControls) return;
                     await this.workbench.observe(current,true);
                     observed=state.page;
-                });
+                },{operation:"observe"});
                 this.input=read;
                 try { await read; } finally { if (this.input===read) this.input=undefined; }
             }

@@ -1,4 +1,6 @@
 {
+  "config.recordingInspectorHints": "Use read-only HiDumper hints for faster recording hover feedback when available. Actions still require full element verification.",
+  "config.recordingPhoneLayouts": "Use native post-touch layouts with the bundled runtime. Temporary files on the phone can contain screen text. Disable for sensitive sessions. Unverified taps may need review.",
   "config.recordingSnapshots": "Keep recent preview images for unmatched recording taps in draft memory only. Images can contain private information. Disable before recording sensitive screens.",
   "command.selectProjectRuntime": "Select Project Runtime",
   "command.detectEnvironment": "Detect and Configure Tools",

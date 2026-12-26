@@ -159,7 +159,7 @@ class CaseLibrary {
         }
     }
 
-    async list(runs = [], {includeHidden=false} = {}) {
+    async list(runs = [], {includeHidden=false,onProgress} = {}) {
         await this.pending;
         const {workspace, Uri} = this.vscode;
         const hidden = new Set(this.state.get("hiddenCases", []));
@@ -183,31 +183,50 @@ class CaseLibrary {
                 else add(uri);
             }
         }
-        const items = [];
-        for (const candidate of candidates.values()) {
+        async function describe(candidate) {
             const {uri, registered, pytest, marker} = candidate;
             const isHidden = hidden.has(uri.toString());
-            if (isHidden && !includeHidden) continue;
+            if (isHidden && !includeHidden) return;
             if (uri.scheme === "file") {
-                try { if (!(await fs.stat(uri.fsPath)).isFile()) continue; }
+                try { if (!(await fs.stat(uri.fsPath)).isFile()) return; }
                 catch (error) {
-                    if (["ENOENT", "ENOTDIR", "EACCES", "EPERM"].includes(error.code)) continue;
+                    if (["ENOENT", "ENOTDIR", "EACCES", "EPERM"].includes(error.code)) return;
                     throw error;
                 }
             }
             const metadataFile = marker || (registered && uri.scheme === "file" ? uri.fsPath + suffix : undefined);
             const meta = metadataFile ? await readMetadata(metadataFile) : undefined;
             const test = pytest || await findCase(uri);
-            if (!meta && !registered && !test) continue;
+            if (!meta && !registered && !test) return;
             const record = meta || registered;
             const address = uri.toString();
-            items.push({id: record?.id || address, uri: address, previousUri: registered?.uri, name: record?.name || defaultName(uri),
+            return {id: record?.id || address, uri: address, previousUri: registered?.uri, name: record?.name || defaultName(uri),
                 source: record?.source || "workflow", origin: record?.origin, runner: test ? "pytest" : "workbench",
                 ...(isHidden && {hidden:true}),...(meta?.id && {portableId:meta.id}),...(meta?.section && {section:true}),
                 ...(meta?.draft && {draft:true}),
                 ...(Array.isArray(meta?.tags) && {tags:meta.tags.filter(tag=>typeof tag==="string").slice(0,20)}),
-                editable:Boolean(meta && meta.source!=="imported" && uri.scheme==="file" && path.basename(uri.fsPath)==="workflow.json")});
+                editable:Boolean(meta && meta.source!=="imported" && uri.scheme==="file" && path.basename(uri.fsPath)==="workflow.json")};
         }
+        // Reading cases serially stalls large workspaces. Limit concurrent
+        // filesystem operations, preserving the input order for equal sort keys.
+        const files=[...candidates.values()], rows=new Array(files.length);
+        let next=0,done=0,stopped=false;
+        async function collect() {
+            try {
+                while (!stopped && next<files.length) {
+                    const index=next++;
+                    rows[index]=await describe(files[index]);
+                    if (!stopped) onProgress?.(++done,files.length);
+                }
+            } catch (error) {
+                // Promise.all rejects immediately. Let in-flight reads drain
+                // without advancing a failed scan or reporting stale counts.
+                stopped=true;
+                throw error;
+            }
+        }
+        await Promise.all(Array.from({length:Math.min(8,files.length)},collect));
+        const items=rows.filter(Boolean);
         const ids = new Set(), repeated = new Set(), names = new Set(), sharedNames = new Set();
         for (const {id, name} of items) {
             if (ids.has(id)) repeated.add(id);

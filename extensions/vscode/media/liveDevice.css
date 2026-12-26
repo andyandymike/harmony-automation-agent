@@ -51,7 +51,7 @@ body.vscode-light #live-device {
     border-bottom: 0;
 }
 #live-preview:is([data-connected="true"],[data-recording="true"]) .preview-action-bar { display: grid; }
-#live-device #record[hidden] { display:none; }
+#live-device #record[hidden], #live-device #record-pause[hidden] { display:none; }
 #live-device #recording-mode {
     display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 8px;
     font-size: 12px; color: var(--monitor-muted);
@@ -84,12 +84,12 @@ body.vscode-light #live-device {
     color:var(--monitor-muted); background-color:var(--monitor-bg); border:1px solid var(--monitor-line);
     font:inherit; font-size:12px;
 }
-#live-device #record, #live-device #preview-connection {
+#live-device #record, #live-device #record-pause, #live-device #preview-connection {
     display: inline-flex; align-items: center; justify-content: center; gap: 5px; white-space: nowrap;
     min-height: 30px; padding: 3px 8px; font: inherit; font-size: 12px; line-height: 1.25;
     color: var(--monitor-muted); background: transparent; border: 1px solid transparent; border-radius: 3px;
 }
-#live-device #record:enabled:hover, #live-device #preview-connection:enabled:hover {
+#live-device #record:enabled:hover, #live-device #record-pause:enabled:hover, #live-device #preview-connection:enabled:hover {
     background: #ffffff15; color: var(--monitor-ink);
 }
 #live-device #record .live-icon { width: 15px; height: 15px; }
@@ -98,6 +98,11 @@ body.vscode-light #live-device {
 #live-device #record[data-recording="true"] { color: #ffc5b7; background: #483430; }
 #live-device #record[data-recording="true"] .record-start-icon,
 #live-device #record:not([data-recording="true"]) .record-stop-icon { display: none; }
+#live-device #record-pause { color:var(--monitor-ink); border-color:var(--monitor-line); }
+#live-device #record-pause[data-paused="true"] { color:var(--monitor-lamp,#afe3b7); }
+#live-device #record-pause[data-paused="true"] .pause-icon,
+#live-device #record-pause:not([data-paused="true"]) .resume-icon { display:none; }
+#live-device #live-preview[data-record-state="paused"] :is(#status,#recording-notice) { color:#ffd89c; }
 #live-device #preview-zoom { display: none; }
 #live-device #phone-controls {
     padding: 5px 10px; background: var(--monitor-rail);
@@ -174,11 +179,14 @@ body.vscode-light #live-device {
 }
 #live-device #record-hover[data-status="element"] { --target-color:#4ce1a1; --target-icon:"✓"; }
 #live-device #record-hover[data-status="ambiguous"] { --target-color:#ffbf4c; --target-icon:"!"; }
+#live-device #record-hover[data-status="candidate"] { --target-color:#8bcbff; --target-icon:"…"; }
+#live-device #record-hover[data-status="changed"] { --target-color:#ffbf4c; --target-icon:"!"; }
 #live-device #record-hover[data-status="preparing"] { --target-icon:"…"; }
 #live-device #record-hover-box {
     position:absolute; box-sizing:border-box; border:2px solid var(--target-color); border-radius:3px;
     box-shadow:0 0 0 1px #131d21a1; background:color-mix(in srgb,var(--target-color) 12%,transparent);
 }
+#live-device #record-hover[data-status="candidate"] #record-hover-box,
 #live-device #record-hover[data-status="ambiguous"] #record-hover-box { border-style:dashed; }
 #live-device #record-hover-label {
     position:absolute; max-width:100%; box-sizing:border-box; padding:3px 7px;
@@ -192,6 +200,18 @@ body.vscode-light #live-device {
 #live-device #tap-feedback {
     position:absolute; pointer-events:none; top:var(--preview-inset); left:var(--preview-inset);
     width:calc(100% - 2 * var(--preview-inset)); height:calc(100% - 2 * var(--preview-inset)); object-fit:contain;
+}
+#live-device #tap-wave {
+    position:absolute; pointer-events:none; width:40px; height:40px; border-radius:50%;
+    background:#fca6291c; border:2px solid #fff0be; box-shadow:0 0 0 1px #915a12aa;
+    transform:translate(-50%,-50%); opacity:0;
+}
+@media (prefers-reduced-motion: no-preference) {
+    #live-device #tap-wave:not([hidden]) { animation:tap-wave .36s ease-out; }
+    @keyframes tap-wave {
+        from { opacity:1; transform:translate(-50%,-50%) scale(.28); }
+        to { opacity:0; transform:translate(-50%,-50%) scale(1.4); }
+    }
 }
 #live-device #recorded-frame { display:block; min-width:0; min-height:0; width:100%; height:100%; object-fit:contain; cursor:crosshair; }
 #live-device #recorded-empty { text-align:center; color:var(--monitor-muted); padding:12px; font-size:13px; }

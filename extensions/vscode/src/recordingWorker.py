@@ -7,17 +7,30 @@ import sys
 from threading import Thread
 import time
 from typing import NamedTuple
+from uuid import uuid4
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "dist" / "runtime"))
 
 from harmony_agent.core import Agent
 from harmony_agent.errors import AgentError
-from harmony_agent.observation import resolve_target, selector_uses_refs
+from harmony_agent.observation import normalize_layout, resolve_target, selector_uses_refs
 from harmony_agent.transport import HdcTransport
 
 _PICK = object()
 _TREE = {"max_nodes": 5000, "compact": False}
+
+
+def recorded_layout(raw):
+    """Read a historical native layout without touching live refs or the transport."""
+    try:
+        frame = normalize_layout(raw, "recorded-" + uuid4().hex)
+        if not frame["quality"]["complete"] or not 0 < len(frame["nodes"]) <= _TREE["max_nodes"]:
+            raise ValueError
+        # Do not echo the duplicated facts/controls collections over the pipe.
+        return {"observation": {key: frame[key] for key in ("frameId", "nodes", "quality")}}
+    except (AgentError, RecursionError, ValueError, TypeError, OverflowError, AttributeError):
+        raise AgentError("INVALID_LAYOUT", "Invalid recorded layout.", dispatched="no") from None
 
 
 class _Choice(NamedTuple):
@@ -34,6 +47,8 @@ class Recorder(Agent):
 
     def record(self, config, request, pick, on_acknowledged=None):
         command = request["command"]
+        if command == "recordedLayout":
+            return recorded_layout(request.get("layout"))
         params = {**_TREE, "session": config["session"], "device": config["device"]}
         if command == "start":
             return self.execute(command, params)
@@ -136,7 +151,7 @@ def receive_lines(messages):
     try:
         while chunk := os.read(0, 65536):
             pending.extend(chunk)
-            if len(pending) > 1024 * 1024:
+            if len(pending) > 5 * 1024 * 1024:  # 4 MiB native layout plus envelope
                 return
             while b"\n" in pending:
                 line, _, pending = pending.partition(b"\n")

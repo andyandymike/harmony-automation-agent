@@ -73,6 +73,37 @@ body {
     display: flex; align-items: center; gap: 10px; padding-block: 4px; min-height: 32px;
     font-size: 12px; font-variant-numeric: tabular-nums;
 }
+.activity-clock { color:var(--ink); font-size:12px; font-variant-numeric:tabular-nums; white-space:nowrap; }
+#station-wait:not([hidden]) {
+    display:flex; align-items:center; gap:8px; flex:1 1 0; min-width:0;
+    font-size:12px; color:var(--ink); line-height:1.4;
+}
+#station-wait[hidden], #station-wait [hidden] { display:none; }
+#station-wait :is(small,span) { white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
+#station-wait small { font-size:inherit; color:var(--muted); flex-shrink:4; }
+#station-wait small:empty { display:none; }
+.station-top-inner:has(#station-wait[data-lookup="true"]:not([hidden])) .station-device-status { display:none; }
+@media (max-width:1040px) {
+    #station-wait small { display:none; }
+    .station-device:has(+ #station-wait:not([hidden])) select { max-width:19ch; }
+}
+@media (max-width:850px) {
+    #app-shell .station-top-inner:has(#station-wait:not([hidden])) { flex-wrap:wrap; row-gap:4px; }
+    #station-wait:not([hidden]) { flex-basis:100%; order:2; min-height:24px; }
+    .station-top-inner:has(#station-wait[data-lookup="true"]:not([hidden])) .station-device-status { display:inline; }
+}
+#station-wait button {
+    white-space:nowrap; cursor:pointer; color:var(--ink); background:var(--surface);
+    border:1px solid var(--line); padding:3px 8px; border-radius:3px; font:inherit;
+}
+#station-wait button:hover { background:var(--hover); }
+#station-wait::before { content:""; flex:none; width:8px; height:8px; border:2px solid var(--accent); border-radius:50%; }
+#station-wait[data-passive="false"]::before { border-right-color:transparent; }
+@media (prefers-reduced-motion:no-preference) {
+    #station-wait[data-passive="false"]::before { animation:wait-turn 1s linear infinite; }
+}
+@keyframes wait-turn { to { transform:rotate(1turn); } }
+#workbench .record-status.on-hold i { background:var(--vscode-editorWarning-foreground, #e2b340); }
 .station-activity strong { display: inline-flex; align-items: center; gap: 6px; }
 .station-activity strong::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
 .station-activity span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

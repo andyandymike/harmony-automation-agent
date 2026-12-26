@@ -104,6 +104,17 @@ function optimizeDraft(draft) {
     }
 }
 
+// Group consecutive inconclusive results without inferring the time between
+// fingers from delayed device messages. Decisions still apply one at a time.
+function unclearRange(steps,state,index) {
+    const unclear=step=>step && state.steps.get(step)?.issue==="recordingOutcomeUnclear";
+    if (!unclear(steps[index])) return;
+    let first=index,last=index;
+    while (unclear(steps[first-1])) first--;
+    while (unclear(steps[last+1])) last++;
+    if (first<last) return {first:first+1,last:last+1};
+}
+
 function handleReview(draft,message) {
     if (!draft || draft.uncertain || message.revision!==(draft.stepRevision||0)) return;
     const {action,index,choice,id}=message;
@@ -121,6 +132,7 @@ function handleReview(draft,message) {
         const choices=(data?.choices||[]).map(({id,label,detail,bounds})=>({id,label,detail,bounds}));
         const recommended=data?.recommended;
         draft.review={id:randomUUID(),index,choices,recommended,selected:recommended,issue:data?.issue,
+            range:unclearRange(draft.steps,state,index),
             hasImage:state.images.has(data),point:{x:step.input.x,y:step.input.y}};
         return;
     } else {

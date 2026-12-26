@@ -53,15 +53,16 @@ async function webview(t,state) {
     global.ResizeObserver=class {observe(){}};
     t.after(()=>{delete global.document;delete global.acquireVsCodeApi;delete global.ResizeObserver;});
     const ui=await require("../test-support/loadWebview")("elements");
-    let tick;
-    const timer=t.mock.method(global,"setInterval",callback=>{tick=callback;});
+    t.mock.timers.enable({apis:["setTimeout"]});
+    const tick=(ms=2500)=>t.mock.timers.tick(ms);
+    const visibility=hidden=>{ document.hidden=hidden; listeners.visibilitychange(); };
+    const blur=()=>{ document.activeElement=undefined; listeners.focusout(); };
     ui.bindElements(()=>{},ref=>ui.selectElement(state.page.nodes.find(node=>node.ref===ref),true));
-    timer.mock.restore();
     const update=(model=state,lang="zh-CN")=>ui.updateElements(model,lang,{stationModeGroup:"Mode"});
     update();
     const change=(id,value)=>{get(id).value=value;return ui.elementInput(get(id));};
     const click=el=>ui.elementClick({dataset:{el,property:"visible"}});
-    return {ui,update,get,tick,click,change};
+    return {ui,update,get,tick,click,change,visibility,blur};
 }
 
 test("the element picker waits for a matching screen without covering the initial preview",async t=>{
@@ -249,6 +250,98 @@ test("a modal blocks presses from the underlying tree and its scoped label even 
     assert.deepEqual(host.view.steps,[{command:"press",input:{target:dismiss.selector}}]);
 });
 
+test("watch sampling leaves a full idle interval after slow reads and ignores unrelated publishes",async t=>{
+    const state=fixture();
+    state.elements.watches=[{id:"watch",property:"visible",history:[],locator:{id:"next"}}];
+    const {update,tick,get}=await webview(t,state);
+    tick(1000);
+    update({...state,casesLoading:true});
+    tick(1000);
+    update({...state,aiResults:{}});
+    tick(499);
+    assert.deepEqual(posted,[]);
+    tick(1);
+    assert.deepEqual(posted,[{type:"elementSample"}]);
+    update({...state,busy:true});
+    tick(2400);
+    update(state);
+    tick(100); // The former fixed-rate timer would have started another read here.
+    assert.equal(posted.length,1);
+    for (let index=0;index<4;index++) {
+        tick(500);
+        update({...state,casesLoading:index%2===0});
+    }
+    tick(399);
+    assert.equal(posted.length,1);
+    tick(1);
+    assert.equal(posted.length,2);
+    get("other").focus();
+    tick(8000); // No second read while waiting for a host update.
+    assert.equal(posted.length,2);
+    update({...state,busy:true});
+    tick(15000);
+    update({...state,error:"Read failed"});
+    tick(2499);
+    assert.equal(posted.length,2);
+    tick(1);
+    assert.deepEqual(posted.map(m=>m.type),Array(3).fill("elementSample"));
+});
+
+test("watch sampling cancels obsolete deadlines and resumes only in a visible, connected live inspector",async t=>{
+    const state=fixture();
+    state.elements.watches=[{id:"watch",property:"visible",history:[],locator:{id:"next"}}];
+    const {tick,update,visibility}=await webview(t,state);
+    for (const pause of [
+        {tool:"recordings"},{busy:true},{deviceDisconnected:true},{devices:[]},{connectionPhase:"snapshot"},
+        {connectionPhase:"controls"},{elements:undefined},{elements:{...state.elements,watches:[]}},
+        {elements:{...state.elements,picking:true}},
+    ]) {
+        update(state);
+        tick(2000);
+        update({...state,...pause});
+        tick(100);
+        update(state);
+        tick(2499);
+        assert.deepEqual(posted,[]);
+        tick(1);
+        assert.deepEqual(posted.pop(),{type:"elementSample"});
+        update({...state,...pause});
+        tick(10000);
+        assert.deepEqual(posted,[]);
+    }
+    update(state);
+    tick(2300);
+    visibility(true);
+    tick(5000);
+    visibility(false);
+    tick(2499);
+    assert.deepEqual(posted,[]);
+    tick(1);
+    assert.deepEqual(posted.pop(),{type:"elementSample"});
+    update(state);
+    tick(2499);
+    update({...state,device:"another",devices:["another"]});
+    tick(2499);
+    assert.deepEqual(posted,[]);
+    tick(1);
+    assert.deepEqual(posted,[{type:"elementSample"}]);
+});
+
+test("focus pauses the timer, and blurring a clean field restarts it without a host round trip",async t=>{
+    const state=fixture();
+    state.elements.watches=[{id:"watch",property:"visible",history:[],locator:{id:"next"}}];
+    const {tick,get,blur}=await webview(t,state);
+    tick(2499);
+    get("replacement").focus();
+    tick(20);
+    blur();
+    await Promise.resolve();
+    tick(2499);
+    assert.deepEqual(posted,[]);
+    tick(1);
+    assert.deepEqual(posted,[{type:"elementSample"}]);
+});
+
 test("watch sampling pauses during input and resumes without losing a verified custom locator",async t=>{
     const state=fixture();
     state.elements.watches=[{id:"watch",property:"visible",history:[],locator:{id:"next"}}];
@@ -258,6 +351,8 @@ test("watch sampling pauses during input and resumes without losing a verified c
     assert.match(ui.elementsFooter(),/id="el-sampling-pause"/);
     tick();
     assert.equal(posted.length,1);
+    update({...state,busy:true});
+    update(state);
     get("replacement").focus();
     assert.match(get("el-sampling-pause").textContent,/暂停/);
     tick();
@@ -281,7 +376,10 @@ test("watch sampling pauses during input and resumes without losing a verified c
     tick();
     assert.equal(posted.length,1);
     get("other").focus();
-    tick();tick();
+    tick();
+    update({...state,busy:true});
+    update(state);
+    tick();
     assert.deepEqual(posted.map(m=>m.type),Array(3).fill("elementSample"));
     const next=fixture("second");
     update(next);

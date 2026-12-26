@@ -95,6 +95,78 @@ function host(project, paths, store = new Map()) {
     return new CaseLibrary({workspace, Uri}, {workspaceState});
 }
 
+test("case scans run at most eight reads at once and sort equal names in discovery order",async t=>{
+    const names=["Same","Same","Zulu","Omega","Beta","Alpha",...Array(13).fill("Same")];
+    const paths=names.map((_,index)=>index+".json.harmony-case.json");
+    let active=0,peak=0;
+    const completed=[],progress=[];
+    const tick=()=>new Promise(setImmediate);
+    t.mock.method(fs,"stat",async file=>{
+        peak=Math.max(peak,++active);
+        await tick();
+        if (path.basename(file)==="0.json") await tick(); // Finish the first tie out of order.
+        return {isFile:()=>true};
+    });
+    t.mock.method(fs,"readFile",async marker=>{
+        const index=paths.indexOf(path.basename(marker));
+        completed.push(index);
+        active--;
+        return JSON.stringify({format:"harmony-agent.case",version:1,source:"recording",
+            id:"case-"+index,name:names[index]});
+    });
+    const library=host(os.tmpdir(),paths);
+    const rows=await library.list([
+        {id:"latest",caseId:"case-2",time:"2026-04-01"},
+        {id:"earlier",caseId:"case-3",time:"2026-03-01"},
+    ],{onProgress:(done,total)=>progress.push([done,total])});
+    assert.equal(peak,8);
+    assert.equal(active,0);
+    assert.ok(completed.indexOf(1)<completed.indexOf(0));
+    assert.deepEqual(progress,names.map((_,i)=>[i+1,names.length]));
+    assert.deepEqual(rows.map(row=>row.id),[2,3,5,4,0,1,6,7,8,9,10,11,12,13,14,15,16,17,18].map(i=>"case-"+i));
+    assert.deepEqual(rows.slice(0,2).map(row=>row.lastRun.id),["latest","earlier"]);
+});
+
+test("library progress counts unique candidates including missing, hidden and unrecognized cases",async t=>{
+    const project=await fs.mkdtemp(path.join(os.tmpdir(),"ha-library-scan-"));
+    t.after(()=>fs.rm(project,{recursive:true,force:true}));
+    const paths=["workflow.json","workflow.json.harmony-case.json","other.json.harmony-case.json",
+        "missing.json.harmony-case.json","bad.json.harmony-case.json","workflow.json"];
+    const library=host(project,paths);
+    for (const name of ["workflow.json","other.json","bad.json"])
+        await fs.writeFile(path.join(project,name),JSON.stringify(plan));
+    const visible=Uri.file(path.join(project,"workflow.json"));
+    const hidden=Uri.file(path.join(project,"other.json"));
+    await library.add(visible,{source:"recording",name:"Visible"});
+    await writeCaseMetadata(hidden,{source:"recording",name:"Hidden"});
+    await library.setHidden(hidden.toString(),true);
+    await fs.writeFile(path.join(project,"bad.json.harmony-case.json"),"{invalid");
+    for (const includeHidden of [false,true]) {
+        const progress=[];
+        const rows=await library.list([],{includeHidden,onProgress:(...args)=>progress.push(args)});
+        assert.deepEqual(progress,[[1,4],[2,4],[3,4],[4,4]]);
+        assert.deepEqual(rows.map(row=>[row.name,!!row.hidden]),
+            includeHidden ? [["Hidden",true],["Visible",false]] : [["Visible",false]]);
+    }
+    assert.deepEqual(await host(project,[]).list([],{onProgress:()=>assert.fail("No candidates")}),[]);
+});
+
+test("a failed library scan stops taking new work and cannot publish late progress",async t=>{
+    const paths=Array.from({length:20},(_,index)=>index+".json.harmony-case.json");
+    const failure=Object.assign(new Error("Disk read failed"),{code:"EIO"});
+    const remaining=new Promise(setImmediate);
+    let reads=0,progress=0;
+    t.mock.method(fs,"stat",async()=>{
+        if (++reads===1) throw failure;
+        await remaining;
+        return {isFile:()=>false};
+    });
+    await assert.rejects(host(os.tmpdir(),paths).list([],{onProgress:()=>progress++}),error=>error===failure);
+    await new Promise(setImmediate);
+    assert.equal(reads,8);
+    assert.equal(progress,0);
+});
+
 test("only explicit case markers and recognized generated tests appear in a fresh workspace", async t => {
     const project = await fs.mkdtemp(path.join(os.tmpdir(), "ha-library-"));
     const copy = await fs.mkdtemp(path.join(os.tmpdir(), "ha-library-copy-"));

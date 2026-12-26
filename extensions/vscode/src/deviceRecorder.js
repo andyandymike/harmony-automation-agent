@@ -115,6 +115,10 @@ function parseRecordLine(line, withControls = false) {
     if (!line.trim() || line.startsWith("windowBounds,")) return undefined;
     let row;
     try { row = JSON.parse(line); } catch { return unsupported("unrecognized"); }
+    return parseRecord(row, withControls);
+}
+
+function parseRecord(row, withControls) {
     const kind = row?.OP_TYPE;
     if (kind === "back" && row.EVENT_TYPE === "pointer" && Number(row.fingerNumber) === 1) {
         return { command: "deviceGesture", input: { kind }, label: "" };
@@ -128,7 +132,7 @@ function parseRecordLine(line, withControls = false) {
     if (row?.EVENT_TYPE !== "pointer" || (!tapKinds.has(kind) && !motionKinds.has(kind))) return unsupported(kind);
     if (Number(row.fingerNumber) !== 1 || row.fingerList?.length !== 1) return unsupported("multiTouch");
     const finger = row.fingerList[0];
-    if (!finger) return unsupported(kind);
+    if (!finger || typeof finger !== "object") return unsupported(kind);
     const input = { kind, x: coordinate(finger.X_POSI), y: coordinate(finger.Y_POSI) };
     let label = input.x + ", " + input.y;
     if (motionKinds.has(kind)) {
@@ -204,9 +208,95 @@ async function replayGesture(target, input) {
     }
 }
 
+// Keep the layout and touch together in the recorder stream. Launching another
+// UiTest client for dumpLayout during uiRecord can block until the device timeout.
+const maxLayoutBytes = 4 * 1024 * 1024;
+const layoutPath = /^\/data\/local\/tmp\/layout_(\d{8,22})_([1-9]\d{0,8})\.json$/;
+function recordReader(withControls, onStep) {
+    let sequence = 0, batch, pending;
+    return (line, layouts) => {
+        if (line.startsWith("HA_LAYOUT ")) {
+            // Only the following touch can claim this compact JSON payload.
+            const end = line.indexOf(" ", 10);
+            pending = layouts && end > 10 && end < 100 && Buffer.byteLength(line) - end - 1 <= maxLayoutBytes ?
+                {file:line.slice(10, end), json:line.slice(end + 1)} : undefined;
+            return;
+        }
+        if (!line.trim()) return;
+        const candidate = pending;
+        pending = undefined;
+        if (line.startsWith("windowBounds,")) return;
+        let row;
+        try { row = JSON.parse(line); } catch { /* Preserve an unreadable event for review. */ }
+        const {control, ...step} = parseRecord(row, withControls);
+        const meta = {
+            sequence: ++sequence,
+            bundleName: typeof row?.BUNDLE === "string" ? row.BUNDLE : undefined,
+            abilityName: typeof row?.ABILITY === "string" ? row.ABILITY : undefined,
+            issue: layouts ? "recordingLayoutInvalid" : "recordingLayoutUnavailable",
+        };
+        // UiTest 7.0 spells the field FILEPAHT. A failed dump can leave the
+        // previous value in the following event, even when the file is gone.
+        const file = row?.FILEPAHT ?? row?.FILEPATH;
+        const match = typeof file === "string" && layoutPath.exec(file);
+        if (layouts && match && candidate?.file === file && Number(match[2]) === sequence &&
+            (!batch || batch === match[1]) && (row.FILEPATH === undefined || row.FILEPATH === file)) {
+            batch = match[1];
+            try {
+                const layout = JSON.parse(candidate.json);
+                if (layout && typeof layout === "object" && Object.keys(layout).length) {
+                    meta.layout = layout;
+                    delete meta.issue;
+                }
+            } catch { /* A damaged file is not a missing touch. */ }
+        }
+        onStep(step, control, meta);
+    };
+}
+
+// Only numeric paths from this session's own output are considered. Protect
+// files already present before starting, and never follow a layout symlink.
+// One row and at most one layout are piped at a time. No raw tree on host disk.
+const layoutPattern = "/data/local/tmp/layout_[0-9]{8,22}_[1-9][0-9]{0,8}\\.json";
+const layoutShell = `
+if command -v paste >/dev/null && uitest help 2>&1 | grep -Eq '^[[:space:]]*-l[[:space:]]'; then
+    printf '%s\\n' /data/local/tmp/layout_*.json > "$own/before" || exit 1
+    layouts=-l
+    echo HA_LAYOUTS
+fi
+owned() {
+    [ -f "$1" ] && [ ! -L "$1" ] || return 1
+    grep -Fxq "$1" "$own/before"
+    [ "$?" -eq 1 ] || return 1
+    batch=\${batch:-\${1%_*}}
+    [ "$batch" = "\${1%_*}" ]
+}
+send_rows() {
+    while IFS= read -r row; do
+        f=$(printf '%s\\n' "$row" | sed -En 's#^.*[,{]"FILEPA(HT|TH)":"(${layoutPattern})"[,}].*$#\\2#p')
+        if [ -n "$f" ] && owned "$f"; then
+            if [ -s "$f" ] && [ "$(wc -c < "$f")" -le ${maxLayoutBytes} ]; then
+                printf 'HA_LAYOUT %s ' "$f"
+                paste -sd ' ' "$f"
+                # Even an empty or partial payload must not swallow the event.
+                echo
+            fi
+            rm -f "$f" || echo HA_INCOMPLETE
+        fi
+        printf '%s\\n' "$row"
+    done < "$own/rows"
+}
+clear_layouts() {
+    [ -n "$layouts" ] && [ -f "$own/log" ] || return 0
+    # An interrupted write may log the file before appending its CSV row.
+    for f in $(sed -En 's#^Layout saved to *: *(${layoutPattern})$#\\1#p' "$own/log"); do
+        if owned "$f"; then rm -f "$f" || echo HA_INCOMPLETE; fi
+    done
+}`;
+
 // The foreground shell owns its child and the two known native output paths.
 // It sends whole JSON rows, then restores any preexisting files before completion.
-function recordingShell(token, withControls) {
+function recordingShell(token, withControls, withLayouts) {
     return `umask 077
 lock=${lock}
 own=$lock/${token}
@@ -216,6 +306,8 @@ mkdir "$lock" 2>/dev/null || { echo HA_BUSY; exit 1; }
 mkdir "$own" || { rmdir "$lock"; exit 1; }
 native=
 saved=
+layouts=
+batch=
 stop_native() {
     # Huawei user builds allow signaling this child with /bin/kill -KILL.
     # The shell builtin and kill -0 can return EPERM for a live UiTest process.
@@ -227,10 +319,11 @@ stop_native() {
 }
 cleanup() {
     stop_native
+    ${withLayouts ? "if [ -n \"$layouts\" ]; then clear_layouts; fi" : ""}
     if [ -n "$saved" ]; then rm -f "$saved"; fi
     if [ -e "$own/primary" ]; then mv "$own/primary" "$primary" || return 1; fi
     if [ -e "$own/legacy" ]; then mv "$own/legacy" "$legacy" || return 1; fi
-    rm -f "$own/log" "$own/stop" "$own/alive"
+    rm -f "$own/log" "$own/stop" "$own/alive" "$own/before" "$own/rows"
     rmdir "$own" && rmdir "$lock"
 }
 trap cleanup EXIT
@@ -239,7 +332,8 @@ trap 'exit 1' HUP INT TERM PIPE
 if ps -A -o ARGS | grep -Eq '^([^ ]*/)?uitest uiRecord record( |$)'; then echo HA_BUSY; exit 1; fi
 if [ -e "$primary" ]; then mv "$primary" "$own/primary" || exit 1; fi
 if [ -e "$legacy" ]; then mv "$legacy" "$own/legacy" || exit 1; fi
-uitest uiRecord record -W ${withControls ? "true" : "false"} -c false > "$own/log" 2>&1 &
+${withLayouts ? layoutShell : ""}
+uitest uiRecord record -W ${withControls ? "true" : "false"} ${withLayouts ? "$layouts " : ""}-c false > "$own/log" 2>&1 &
 native=$!
 sent=0
 bytes=0
@@ -252,7 +346,12 @@ drain() {
     bytes=$size
     count=$(wc -l < "$saved") || return 1
     if [ "$count" -gt "$sent" ]; then
-        sed -n "$((sent+1)),$count"p "$saved" || return 1
+        if [ -n "$layouts" ]; then
+            sed -n "$((sent+1)),$count"p "$saved" > "$own/rows" || return 1
+            send_rows || return 1
+        else
+            sed -n "$((sent+1)),$count"p "$saved" || return 1
+        fi
         sent=$count
     fi
 }
@@ -272,10 +371,36 @@ while [ -d "/proc/$native" ]; do
     # A disconnected HDC client need not terminate the remote shell.
     if [ "$missed" -ge 300 ]; then exit 1; fi
     if [ -e "$own/stop" ]; then
-        # UiTest defers a single tap while distinguishing a double tap.
-        sleep 0.7
+        # Always cover a tap immediately before stop. When the native queue
+        # is busy, consecutive rows can arrive ~1.9s apart. Keep reading for
+        # 2.2s after each write and never cut off an unfinished row silently.
+        # Use elapsed time, not a poll count: shell tools can be slow. Some
+        # builds deny /proc/uptime or lack millisecond date formatting. Fall
+        # back to the sleep duration for a missing, stalled or jumping clock.
+        clock() {
+            ms=$(date +%s%3N 2>/dev/null)
+            case "$ms" in ''|*[!0-9]*) ms=0;; esac
+        }
+        elapsed=0
+        quiet=0
+        clock
+        while [ "$elapsed" -lt 8000 ]; do
+            sleep 0.25 || exit 1
+            last=$ms
+            clock
+            delta=$((ms-last))
+            if [ "$delta" -lt 250 ] || [ "$delta" -gt 1000 ]; then delta=250; fi
+            elapsed=$((elapsed+delta))
+            was=$bytes
+            drain || exit 1
+            if [ "$was" != "$bytes" ]; then quiet=$((elapsed+2200)); fi
+            if [ "$elapsed" -ge 2500 ] && [ "$elapsed" -ge "$quiet" ] &&
+                { [ "$bytes" -eq 0 ] || [ "$(tail -c 1 "$saved" | wc -l)" -gt 0 ]; }; then break; fi
+        done
+        was=$bytes
         stop_native
         drain || exit 1
+        if [ "$elapsed" -ge 8000 ] || [ "$was" != "$bytes" ]; then echo HA_INCOMPLETE; fi
         trap - EXIT
         cleanup || exit 1
         echo HA_DONE
@@ -285,7 +410,7 @@ while [ -d "/proc/$native" ]; do
 done
 drain
 echo HA_EXITED
-exit 1`;
+exit 1`.replace(/^\s*#.*$/gm, "").replace(/^ +/gm, "").replace(/\n+/g, "\n");
 }
 
 function deferred() {
@@ -294,18 +419,20 @@ function deferred() {
     return { promise, resolve };
 }
 
-async function startRecorder({ device, hdcPath, withControls = false, onStep, onError }) {
+async function startRecorder({ device, hdcPath, withControls = false, withLayouts = false, onStep, onError }) {
     if (!device) throw recorderError("DEVICE_REQUIRED", "Select a device.");
     const executable = hdcExecutable(hdcPath);
     const token = randomUUID();
     const own = lock + "/" + token;
     const shell = command => ["-t", device, "shell", command];
-    const child = spawn(executable, shell(recordingShell(token, withControls)),
+    const child = spawn(executable, shell(recordingShell(token, withControls, withLayouts)),
         { windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
     const started = deferred();
     const closed = deferred();
     let ready = false;
     let done = false;
+    let layouts = false;
+    let incomplete = false;
     let failure;
     let stopping;
     let heartbeat;
@@ -313,21 +440,21 @@ async function startRecorder({ device, hdcPath, withControls = false, onStep, on
         { windowsHide: true, timeout: 5000 });
     const unavailable = () => recorderError("DEVICE_RECORDING_UNAVAILABLE", "The device recorder could not start or was disconnected.");
     const lines = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
+    const consume = recordReader(withControls, onStep);
     lines.on("line", line => {
         if (line === "HA_READY") {
             ready = true;
             started.resolve();
+        } else if (line === "HA_LAYOUTS" && withLayouts && !ready) {
+            layouts = true;
+        } else if (line === "HA_INCOMPLETE") {
+            incomplete = true;
         } else if (line === "HA_BUSY") {
             failure = recorderError("DEVICE_RECORDER_BUSY", "Another recording already owns the device recorder.");
         } else if (line === "HA_DONE") {
             done = true;
         } else if (ready && line !== "HA_EXITED") {
-            const record = parseRecordLine(line, withControls);
-            if (record) {
-                // Touch metadata is used only to resolve the step in memory.
-                const {control, ...step} = record;
-                onStep(step, control);
-            }
+            consume(line, layouts);
         }
     });
     child.on("error", error => { failure = error.code === "ENOENT" ?
@@ -346,10 +473,11 @@ async function startRecorder({ device, hdcPath, withControls = false, onStep, on
             if (child.exitCode === null && child.signalCode === null) {
                 await signal("stop").catch(() => {});
             }
-            const timer = setTimeout(() => child.kill(), 8000);
+            const timer = setTimeout(() => child.kill(), 15000);
             try {
                 const error = await closed.promise;
                 if (error) throw error;
+                if (incomplete) return {incomplete:true};
             } finally {
                 clearTimeout(timer);
             }
@@ -366,7 +494,7 @@ async function startRecorder({ device, hdcPath, withControls = false, onStep, on
     if (failure) throw failure;
     heartbeat = setInterval(() => { void signal("alive").catch(() => {}); }, 10000);
     heartbeat.unref();
-    return { stop, dispose: stop };
+    return { stop, dispose: stop, layouts };
 }
 
 module.exports = { startRecorder, validateGesture, validateRecording, replayGesture, parseRecordLine, hdcExecutable };

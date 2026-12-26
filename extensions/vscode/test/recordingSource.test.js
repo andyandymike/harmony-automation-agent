@@ -61,6 +61,7 @@ test("manual sources, empty recordings, forced preview fallback and unresolved a
     await record(source,"preview",{steps:[]});
     await record(source,"preview",{uncertain:{id:"lost"}});
     await record(source,"preview",{phoneUnavailable:true});
+    await record(source,"preview",{phoneWarning:true});
     assert.equal(storage.values.size,0);
     await record(source);
     assert.equal(source.value,"auto");

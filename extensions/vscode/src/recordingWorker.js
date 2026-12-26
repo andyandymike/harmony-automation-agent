@@ -88,7 +88,7 @@ class RecordingWorker {
                 const id = ++this.sequence;
                 const notifyPress = (command==="press" || command==="preparePress") && typeof onAcknowledged==="function";
                 this.pending = {id,command,resolve,reject,choose,onAcknowledged:notifyPress ? onAcknowledged : undefined};
-                this.timer = setTimeout(()=>this.close(),60000);
+                this.timer = setTimeout(()=>this.close(),command==="recordedLayout" ? 4000 : 60000);
                 try { this.write({type:"request",id,command,...fields,...(notifyPress && {notifyPress})}); }
                 catch { this.close(); }
             });

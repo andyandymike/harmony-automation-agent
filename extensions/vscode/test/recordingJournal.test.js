@@ -23,6 +23,21 @@ function fixture() {
     return {page,draft,step,photo,add,send};
 }
 
+test("consecutive inconclusive touches share a review range, never a decision",()=>{
+    const {draft,step,page,send}=fixture();
+    for (const issue of ["recordingLayoutInvalid","recordingOutcomeUnclear","recordingOutcomeUnclear"]) {
+        const item={...step(),capture:"pending"};
+        journal.remember(draft,item,{page,issue,native:true});
+        draft.steps.push(item);
+    }
+    send("open",{index:2});
+    assert.deepEqual(draft.review.range,{first:2,last:3});
+    send("keep");
+    assert.deepEqual(draft.steps.map(s=>s.capture),["pending","pending","kept"]);
+    send("open",{index:1});
+    assert.equal(draft.review.range,undefined);
+});
+
 test("bounded history evicts images without losing the user's choices",()=>{
     for (const [count,size] of [[49,8],[3,6*1024*1024]]) {
         const {draft,photo,add,send}=fixture();

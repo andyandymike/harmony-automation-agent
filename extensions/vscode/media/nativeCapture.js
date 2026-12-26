@@ -1,40 +1,26 @@
 import {html} from "./networkInspector.js";
 import {button} from "./networkDetail.js";
+import {captureActivity} from "./stationActivity.js";
 
-let timer;
-function timeLabel(started,seconds,mode,w) {
-    const elapsed=Math.max(0,Math.floor((Date.now()-started)/1000));
-    return mode==="timed" ? Math.max(0,seconds-elapsed)+w(" s remaining"," 秒后结束") : elapsed+w(" s elapsed"," 秒");
-}
-function updateClock() {
-    clearInterval(timer);
-    if(typeof document==="undefined")return;
-    timer=setInterval(()=>{
-        const el=document.getElementById("network-native-clock");
-        if(!el){clearInterval(timer);timer=undefined;return;}
-        el.textContent=timeLabel(Number(el.dataset.started),Number(el.dataset.seconds),el.dataset.mode,
-            (en,zh)=>el.dataset.lang==="zh"?zh:en);
-    },1000);
-}
 export function nativeCaptureStatus(n,w,model) {
     const c=n.capture;
     const connected=!model.deviceDisconnected && model.devices.includes(model.device);
     const active=Boolean(n.capturing),sameDevice=c?.device===model.device;
-    const timed=c?.mode==="timed",recording=c?.status==="recording";
-    const canStop=active && recording && c.mode==="manual";
+    const phase=active && captureActivity(c,w);
+    const recording=active && c?.status==="recording";
+    const canStop=Boolean(phase?.stop);
     const deviceEnded=c?.endedBy==="device" && ["finished","empty"].includes(c.status);
     const deviceEndedLabel=w("The device ended capture early","设备提前结束了采集");
-    const labels={starting:w("Preparing capture…","准备采集…"),reading:w("Reading requests…","正在读取请求…"),
-        recording:w("Capturing","采集中"),timedOnly:w("Could not confirm manual capture support","未能确认设备支持手动启停"),
+    const labels={timedOnly:w("Could not confirm manual capture support","未能确认设备支持手动启停"),
         empty:deviceEnded?deviceEndedLabel:w("No HTTP requests captured","本次没有采集到 HTTP 请求"),error:w("Native capture failed","原生采集失败"),
         finished:deviceEnded?deviceEndedLabel:c?.count===0?w("No HTTP requests captured","本次没有采集到 HTTP 请求"):
             c?.endedBy==="timer"?w("Timed capture complete","定时采集完成"):w("Capture complete","采集完成")};
     const retained=c?.batch && (n.records?.some(row=>row.batch?.id===c.batch.id) ||
         n.favorites?.some(f=>f.record.batch?.id===c.batch.id));
-    const clock=recording && Number.isFinite(c.startedAt) ? `<span id="network-native-clock" data-started="${c.startedAt}" data-mode="${timed?"timed":"manual"}"
-        data-seconds="${Number(c.seconds)||0}" data-lang="${w("en","zh")}">${timeLabel(c.startedAt,c.seconds,c.mode,w)}</span>` : "";
-    if(clock && typeof document!=="undefined" && !timer)updateClock();
-    else if(!clock){clearInterval(timer);timer=undefined;}
+    const hint=!phase ? "" : recording ? w("Use the app now. Its requests will appear when capture ends.",
+        canStop ? "请在手机上操作目标应用，完成后点「结束采集」查看请求。" : "请在手机上操作目标应用，定时采集结束后会读取请求。") :
+        c.status==="reading" ? w("Keep the phone connected while requests load.","正在读取采集结果，请保持手机连接。") :
+        w("Keep the target app open and respond to any prompts in VS Code.","请保持目标应用打开，留意 VS Code 中的选择提示。");
     const app=active && c?.bundle ? c.bundle : w("Current app","当前 App");
     const target=active && c?.device && !sameDevice ? c.device+" · "+app : app;
     const note=c?.status==="error"?html(c.error):deviceEnded?html(c.count||0)+" HTTP":c?.status==="empty"?
@@ -66,7 +52,8 @@ export function nativeCaptureStatus(n,w,model) {
     return `<section id="network-native-status" class="net-native" data-capturing="${active}" data-recording="${active && recording}" aria-labelledby="net-native-title">
         <div class="net-native-bar"><div class="net-native-context"><strong id="net-native-title">${w("Native HTTP","原生 HTTP")}</strong>
             <span class="net-native-app" title="${html(active ? [c?.device,app].filter(Boolean).join(" · ") : model.device)}">${html(connected || active ? target : model.deviceDisconnected ? w("Reconnect the phone","请重新连接手机") : w("Connect a phone","请连接手机"))}</span>
-            ${active ? `<span id="network-native-phase" tabindex="-1" role="status">${labels[c?.status] || labels.starting}</span>` : ""}${clock}
+            ${phase ? `<span id="network-native-phase" tabindex="-1" role="status">${phase.label}</span>
+                <span id="network-native-clock">${phase.clock}</span>` : ""}
         </div><div class="net-native-actions">${result}${mainAction}${options}</div></div>
-        ${recording ? `<p class="net-native-note">${w("This capture’s requests will appear when capture ends.","结束采集后显示本次请求。")}</p>` : ""}${notice}</section>`;
+        ${hint ? `<p class="net-native-note">${hint}</p>` : ""}${notice}</section>`;
 }

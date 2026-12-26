@@ -1,5 +1,6 @@
 import { vscode } from "./bridge.js";
 import { pytestWorkflow } from "./pytestCase.js";
+import { createFeedback, waitMarkup } from "./ui/waitFeedback.js";
 import { recordingWorkspace, recordingSections, populateRecordingControls, syncRecordingInputs, deviceConnection } from "./recordingWorkspace.js";
 import { stationActivity, replacementTarget } from "./stationActivity.js";
 import { copilotModelButton, resultModelMarkup } from "./copilotModel.js";
@@ -22,7 +23,7 @@ import { actionButton } from "./ui/controls.js";
 import { bindItemMenus, closeItemMenu, itemMenu, menuItems } from "./ui/itemActions.js";
 import { bindListOrder, orderGrip, orderActions } from "./ui/listOrder.js";
 import { captureLog, logKey, updateLog } from "./ui/liveStepLog.js";
-import { reviewMessage, reviewNotice, reviewPanel, reviewStatus, stepBadge, undoRepair } from "./ui/recordingReview.js";
+import { queueReviewClick, reviewMessage, reviewPanel, reviewStage, saveReview, stepBadge, undoRepair } from "./ui/recordingReview.js";
 import { stepSelectionFor, stepSelectionControls } from "./caseSelection.js";
 import { ListSelection, listSelectionClick, listSelectionChange, bindListSelection, exitListSelection,
     updateListSelectionScope, exitHiddenListSelection, activeListPreview } from "./ui/listSelection.js";
@@ -302,7 +303,7 @@ function topBar() {
         aria-label="${h(t.stationSessionTools)}">${button(t.openApp,"openApp",{off:!model.page || !!model.draft})}
         ${button(t.screenshot,"screenshot",{off:!model.page})}</div>` : "";
     return `<div class="station-top-inner"><div class="station-identity"><span class="station-mark" aria-hidden="true"></span>
-        <span>Harmony <strong>Agent</strong></span></div>${devicePicker()}<div class="station-utilities">
+        <span>Harmony <strong>Agent</strong></span></div>${devicePicker()}${waitMarkup}<div class="station-utilities">
         <button id="station-screen" class="station-link" type="button" data-type="toggleScreen" aria-controls="live-device" aria-expanded="${!previewHidden}"
             ${disabled(waitingForPosition || model.draft?.uncertain || model.draft?.review?.hasImage)}>
             ${h(previewHidden ? t.stationShowPreview : t.stationHidePreview)}</button>
@@ -388,7 +389,7 @@ function recordingDimensions(draft) {
 
 function syncRecordingLog(previous,move) {
     const log=document.getElementById("live-step-log");
-    if (log && model.recording && model.draft?.steps.length)
+    if (log && (model.recording || model.draft?.finishing) && model.draft?.steps.length)
         updateLog(log,document.getElementById("live-log-pages"),previous,model.draft.steps,stepInfo,word,move);
 }
 
@@ -404,8 +405,14 @@ function recordingStage() {
     else if (target) facts.push([word("Locator","定位器"),typeof target==="string" ? target : JSON.stringify(target)]);
     if (info?.detail) facts.push([word("Action details","动作详情"),info.detail]);
     if (Number.isFinite(last?.delayMs)) facts.push([word("Replay delay","回放间隔"),last.delayMs+" ms"]);
+    const status=draft.uncertain ? t.recordOutcomePending : waitingForPosition ? t.recordDecisionPending :
+        draft.pausePhase==="pausing" ? t.recordPausing : draft.pausePhase==="resuming" ? t.recordResuming :
+        draft.paused ? t.recordPaused : t.recording;
     return `<div class="rec-stage"><header class="stage-head">
-        <div class="record-status"><i aria-hidden="true"></i><strong>${draft.uncertain?word("Paused","已暂停"):h(t.recording)}</strong><span>${recordingDimensions(draft)}</span></div>
+
+        <div class="record-status${draft.paused || draft.pausePhase || waitingForPosition || draft.uncertain ? " on-hold" : ""}"><i aria-hidden="true"></i><strong>${h(status)}</strong><span>${recordingDimensions(draft)}</span></div>
+        ${previewHidden ? button(draft.paused ? t.recordResume : t.recordPause,draft.paused?"resumeRecord":"pauseRecord",
+            {off:Boolean(draft.pausePhase || draft.uncertain || waitingForPosition)}) : ""}
         </header>
         ${last ? `<section class="rec-latest" aria-live="polite"><small>${word("Latest step","最新步骤")}</small>
             <div class="rec-current"><span>${String(n).padStart(2,"0")}</span><h1>${h(info.title)}</h1>${stepBadge(last,word)}</div>
@@ -426,40 +433,26 @@ function defaultRecordingName(draft) {
 }
 
 function reviewRecording(draft) {
-    if (draft.review) return reviewPanel(draft,stepInfo(draft.steps[draft.review.index]),word,model.busy,t[draft.review.issue]);
+    if (!draft.finishing && draft.review) return reviewPanel(draft,stepInfo(draft.steps[draft.review.index]),word,model.busy,t[draft.review.issue]);
     const coordinates = draft.stepFormat === "coordinates";
     const dimensions = recordingDimensions(draft);
     const revision=draft.stepRevision || 0;
-    recordedSelection.update(revision,draft.steps.map((_,index)=>index),model.busy);
+    recordedSelection.update(revision,draft.steps.map((_,index)=>index),model.busy || draft.finishing);
     const tools=recordedSelection.tools(word,[{id:"remove",label:word("Delete selected","删除所选"),
         message:ids=>({type:"removeRecordedSteps",indices:ids.map(Number),revision})}]);
     const undo=undoRepair(draft,word,model.busy) + (draft.removedSteps?.length ?
         button(word("Undo deletion","撤销删除"),"undoRecordedRemoval",{attrs:{"data-revision":revision}}) : "");
-    if (!draft.steps.length) return `<section class="record-home"><p class="kicker">${dimensions}</p><h1>${t.reviewTitle}</h1>
+    if (!draft.finishing && !draft.steps.length) return `<section class="record-home"><p class="kicker">${dimensions}</p><h1>${t.reviewTitle}</h1>
         <p class="guide-copy">${undo ? word("All steps were removed. Undo to restore them.","已移除所有步骤，可撤销删除来恢复。") :
             coordinates || draft.location === "phone" ? t.reviewEmpty : t.reviewEmptyControls}</p>
         ${undo}${button(undo ? t.discard : t.startAgain, "discardRecord", { primary: !undo })}</section>`;
-    const summary=reviewStatus(draft.steps);
-    const locked=!summary.canSave || draft.uncertain;
     const hasCoordinates = draft.steps.some(step => step.command === "deviceGesture");
     selection.recordingName ??= defaultRecordingName(draft);
-    const more = button(word("Edit case…","编辑用例…"),"caseReview",{off:locked}) +
-        button(word("Save as JSON…","另存为 JSON…"),"savePlan",{off:locked}) + button(t.discard+"…","discardRecord");
-    return `<section class="review-stage"><header class="stage-head"><p class="kicker">${dimensions}</p><h1>${t.reviewTitle}</h1>
-        <div class="toolbar recording-save" data-item-actions="recording">
-          <label for="recording-name">${word("Case name","用例名称")}</label>
-          <input id="recording-name" maxlength="70" value="${h(selection.recordingName)}" ${model.busy ? "disabled" : ""}>
-          ${button(word("Save case","保存用例"),"saveRecordingCase",{primary:true,off:locked,
-            attrs:{id:"recording-save-case",title:locked?undefined:t.reviewHint,"aria-keyshortcuts":"Control+S Meta+S"}})}
-          ${itemMenu(word("More recording actions","更多录制操作"),more,model.busy)}
-        </div>${summary.next<0 && summary.canSave?`<p class="guide-copy" role="status">${draft.canUndoRepair ?
-            word("Draft updated. Save and replay to verify the changes.","草稿已更新，可直接保存。请通过回放验证修改。") :
-            word("Ready to save. Verify the case in replay.","可以直接保存。保存后请通过回放验证。")}</p>`:""}
-        ${reviewNotice(summary,word,model.busy || recordedSelection.active)}</header>
+    return reviewStage(draft,{name:selection.recordingName,dimensions,w:word,t,busy:model.busy,selecting:recordedSelection.active},summary=>`
         <div class="review-body"><section><div class="section-header"><h2>${h(t.counter.replace("{n}", draft.steps.length))}</h2><div class="toolbar">${undo}${tools}</div></div>${recordedList(draft)}</section>
         <div>${hasCoordinates && (summary.unsupported || summary.next<0) ? `<p class="setup-note">${summary.unsupported ? t.unsupportedHint : t.phoneScreenHint}</p>` : ""}
         ${coordinates || summary.pending ? "" : checksForm(draft)}
-        </div></div></section>`;
+        </div></div>`);
 }
 
 function checksForm(draft) {
@@ -959,6 +952,8 @@ function previewLibraryCase(uri) {
     vscode.postMessage({type:"caseOpen",id:uri,preview:true});
 }
 
+const updateFeedback=createFeedback(document);
+
 function render() {
     document.documentElement.lang = language;
     const surface = surfaceForState();
@@ -1055,7 +1050,7 @@ function render() {
         const oldLog = captureLog(document.getElementById("live-step-log"));
         const contentTop = toolContent.scrollTop;
         root.innerHTML = html;
-        if (surface==="recording") syncRecordingLog(oldLog);
+        if (surface==="recording" || surface==="review" && model.draft?.finishing) syncRecordingLog(oldLog);
         contentSignature = html;
         contentContext = context;
         previousDisclosures = restoreDisclosures(root,previousDisclosures,context,libraryContext);
@@ -1065,7 +1060,7 @@ function render() {
         }
         exitHiddenListSelection(root);
         if (previous === surface) {
-            if (sameCase) toolContent.scrollTop = contentTop;
+            if (sameCase || surface==="review" && model.draft?.finishing) toolContent.scrollTop = contentTop;
             for (const {id, top, left, key} of scrolls) {
                 const list = document.getElementById(id);
                 if (list && list.dataset.scrollKey === key) {
@@ -1076,7 +1071,9 @@ function render() {
         }
     }
     inlineInsertion.sync(model,surface);
-    root.setAttribute("aria-busy", String(Boolean(model.busy)));
+    updateFeedback(model,word,waitingForPosition);
+    // Keep the log and naming field accessible while late touches arrive.
+    root.setAttribute("aria-busy", String(Boolean(model.busy && !(surface==="review" && model.draft?.finishing))));
     if (key && previous === surface && !focus.isConnected) {
         const next = shell.querySelector(key);
         if (next?.disabled && model.busy) pendingFocus = { key, start, end };
@@ -1161,12 +1158,13 @@ function render() {
 // Do not replace the input DOM while an IME owns the composition. A poll
 // already in flight when editing started can still send a final frame.
 root.addEventListener("compositionstart", event=>{
-    if (["replacement","el-locator"].includes(event.target.id)) composingReplacement=true;
+    if (["replacement","el-locator","recording-name"].includes(event.target.id)) composingReplacement=true;
 });
 root.addEventListener("compositionend", event=>{
-    if (!["replacement","el-locator"].includes(event.target.id)) return;
+    if (!["replacement","el-locator","recording-name"].includes(event.target.id)) return;
     composingReplacement=false;
     if (event.target.id==="replacement") replacements.set(selection.ref,event.target.value);
+    if (event.target.id==="recording-name") selection.recordingName=event.target.value;
     const latest=delayedFrame;
     delayedFrame=undefined;
     if (latest) receiveMessage(latest);
@@ -1192,7 +1190,8 @@ function receiveMessage(message) {
     if (!message.state) return;
     const sameDevice = message.state.device === model?.device;
     const sameInspector = sameDevice && message.state.tool === "inspect";
-    if (composingReplacement && sameInspector && !message.state.deviceDisconnected) {
+    if (composingReplacement && ((sameInspector && !message.state.deviceDisconnected) ||
+        (sameDevice && message.state.tool==="recordings" && model?.draft && message.state.draft))) {
         delayedFrame=message;
         return;
     }
@@ -1214,6 +1213,7 @@ function receiveMessage(message) {
         if (target && target===selection.ref) replacements.set(target,value);
         replacementCleared=Boolean(sameInspector && page && value && !replacements.size);
     }
+    if (message.state.draft?.queuedSaveName) selection.recordingName=message.state.draft.queuedSaveName;
     if (!message.state.draft) {
         selection.recordingName = undefined;
         recordedSelection.reset();
@@ -1272,6 +1272,11 @@ function focusCaseWork(path, block="center") {
 function handleClick(event) {
     const control = event.target.closest("button");
     if (!control || control.matches(":disabled")) return;
+    if (queueReviewClick(control,model,root,sendWorkbench)) return;
+    if (control.dataset.type==="cancelDeviceLookup") return sendWorkbench({type:"cancelDeviceLookup"});
+    if (["pauseRecord","resumeRecord"].includes(control.dataset.type))
+        return sendWorkbench({channel:"live",type:control.dataset.type});
+    if (model?.draft?.finishing && model.tool==="recordings" && root.contains(control) && !control.dataset.logMove) return;
     if (control.dataset.rec) {
         if (!model.draft || model.busy || model.recording) return;
         const message=reviewMessage(model.draft,control.dataset);
@@ -1530,8 +1535,7 @@ root.addEventListener("keydown", event => {
         return;
     }
     if (event.target.id==="recording-name" && event.key==="Enter") {
-        event.preventDefault();
-        if (!event.repeat) document.getElementById("recording-save-case")?.click();
+        saveReview(event,model,root);
         return;
     }
     if (event.key==="Escape" && document.getElementById("bdd-continue")) {
@@ -1594,8 +1598,9 @@ document.addEventListener("keydown", event => {
     if (event.defaultPrevented || event.isComposing || event.keyCode===229 || event.altKey || event.shiftKey ||
         !(event.ctrlKey || event.metaKey) || event.key.toLowerCase()!=="s" || model?.tool!=="recordings" ||
         !(root.contains(event.target) || event.target===document.body)) return;
-    if (model.draft?.review) { event.preventDefault(); return; }
-    const save = root.querySelector("#bdd-save, #recording-save-case");
+    if (model.draft?.finishing || model.draft?.review || root.querySelector("#recording-save-case"))
+        return saveReview(event,model,root);
+    const save = root.querySelector("#bdd-save");
     if (!save) return;
     event.preventDefault();
     if (!event.repeat) save.click();

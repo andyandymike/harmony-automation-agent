@@ -18,6 +18,8 @@ const paths = {
     history: '<path d="M3 10a8.7 8.7 0 1 1 .8 6M3 4v6h6m3-3v5l3 2"/>',
     chat: '<path d="M4 5h16v12H9l-5 4zm4 4h8m-8 4h5"/>',
     stop: '<rect x="6" y="6" width="12" height="12" rx="1"/>',
+    pause: '<path d="M8 5v14m8-14v14" stroke-width="3"/>',
+    resume: '<path d="m7 4 12 8-12 8z" fill="currentColor"/>',
     expand: '<path d="M4 10V4h6m10 10v6h-6M4 4l6 6m10 10-6-6"/>',
 };
 
@@ -55,6 +57,7 @@ function liveDeviceMarkup() {
             </div>
             <div class="preview-actions" id="preview-actions">
                 <button type="button" id="record" hidden><i class="record-start-icon" aria-hidden="true">${icon("record")}</i><i class="record-stop-icon" aria-hidden="true">${icon("stop")}</i><span></span></button>
+                <button type="button" id="record-pause" hidden aria-describedby="recording-notice"><i class="pause-icon" aria-hidden="true">${icon("pause")}</i><i class="resume-icon" aria-hidden="true">${icon("resume")}</i><span></span></button>
                 <select id="record-source" hidden>
                     <option id="record-source-auto" value="auto"></option>
                     <option id="record-source-preview" value="preview"></option>
@@ -88,6 +91,7 @@ function liveDeviceMarkup() {
                 <span id="record-hover-box"></span><span id="record-hover-label"></span>
             </div>
             <canvas id="tap-feedback" aria-hidden="true" hidden></canvas>
+            <span id="tap-wave" aria-hidden="true" hidden></span>
             <canvas id="recorded-frame" hidden></canvas>
             <span id="recorded-empty" role="status" hidden></span>
             <div id="element-picker" hidden><img id="element-photo" hidden alt=""><canvas id="element-overlay" tabindex="-1" aria-describedby="gesture-help"></canvas>

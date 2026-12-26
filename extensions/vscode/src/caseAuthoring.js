@@ -847,7 +847,7 @@ class CaseAuthoring {
         this.update();
     }
 
-    async save({id, revision, name: formName}) {
+    async save({id, revision, name: formName},recordingFolder) {
         const c = this.candidate, b = this.bench, v = this.vscode;
         if (!c || c.id !== id || (revision !== undefined && c.revision !== revision) ||
             !c.plan.steps.length && !descriptionText(c.plan.editNote)) return;
@@ -884,15 +884,19 @@ class CaseAuthoring {
             c.uri = c.edit.uri;
             c.savedName = c.name;
         } else if (!c.uri) {
-            const parent = await v.window.showOpenDialog({canSelectFolders:true,canSelectFiles:false,canSelectMany:false,
+            if (!recordingFolder) b.waitStage?.("chooseCaseFolder");
+            const parent = c.recording && recordingFolder ? [recordingFolder] :
+                await v.window.showOpenDialog({canSelectFolders:true,canSelectFiles:false,canSelectMany:false,
                 defaultUri:v.workspace.workspaceFolders?.[0]?.uri,openLabel:w("Create case here","在此创建用例目录")});
             if (!parent?.length) return;
             if (parent[0].scheme !== "file") throw new Error(w("Choose a local project directory.","请选择本机项目目录。"));
+            if (formName!==c.name) b.waitStage?.("enterCaseName");
             const name = formName === c.name ? formName : await v.window.showInputBox({title:w("Test case name","测试用例名称"),
                 value:suggestedName(c.name),ignoreFocusOut:true,
                 validateInput:value=>safeCaseName(value) ? undefined : w("Use a short folder name.","请输入不超过 70 个字符的有效目录名。")});
             if (!name || this.candidate !== c) return;
             if (!safeCaseName(name)) throw new Error(w("Invalid case name.","用例名称无效。"));
+            b.waitStage?.("writeCase");
             const folder = readiness(compiled) ? await writeReplay(parent[0].fsPath,name,compiled,c.group) :
                 (await writeCase(parent[0].fsPath,name,compiled,c.group)).folder;
             c.uri = v.Uri.file(path.join(folder,"workflow.json"));
@@ -910,6 +914,7 @@ class CaseAuthoring {
             if (Object.keys(changes).length) await b.caseLibrary.updateMetadata(c.uri,changes,priorPresentation);
             c.savedMetadata = true;
         }
+        b.waitStage?.("indexCase");
         await b.caseLibrary.add(c.uri,{name:c.savedName,source:c.source,origin:c.origin,presentation,composition,section:c.section,draft:Boolean(pending?.length)});
         await b.refreshCases();
         if (!c.returnDraft) await b.setPlan(c.uri);

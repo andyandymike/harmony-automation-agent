@@ -266,6 +266,50 @@ test("the same capture button starts the current app and ends an active run",asy
     n.capture={status:"finished",device:"D",count:2,endedBy:"device"};
     assert.match(view(n,w,model),/The device ended capture[\s\S]*2 HTTP/);
 });
+test("the network panel and background strip share a single clock per actual capture phase",async()=>{
+    const {nativeCaptureStatus}=await loadWebview("nativeCapture");
+    const {stationActivity}=await loadWebview("stationActivity");
+    const w=en=>en,model={device:"phone",devices:["phone"]};
+    function views(fields) {
+        const capture={id:"session",device:"phone",bundle,...fields};
+        const network={capturing:true,capture};
+        const local=nativeCaptureStatus(network,w,model);
+        const strip=tool=>stationActivity({...model,tool,network,nativeCapture:capture},w);
+        assert.equal(strip("network"),"");
+        const background=strip("inspect");
+        const timers=html=>html.match(/<time [^>]*data-activity-clock="[^"]+"[^>]*>/g)||[];
+        assert.equal(timers(local).length,1);
+        assert.deepEqual(timers(local),timers(background));
+        return [local,background];
+    }
+    const preparing=views({status:"starting"});
+    assert.match(preparing[0],/Keep the target app open/);
+    assert.match(preparing[1],/data-activity-clock="capture:session:starting"/);
+    assert.doesNotMatch(preparing[1],/data-activity-start|networkNativeStop/);
+    const recording={status:"recording",startedAt:1500};
+    const manual=views({...recording,mode:"manual"});
+    assert.match(manual[0],/data-net="nativeStop" data-id="session"/);
+    assert.match(manual[1],/data-activity-clock="capture:session:recording" data-activity-start="1500"/);
+    assert.doesNotMatch(manual[1],/data-activity-end/);
+    const timed=views({...recording,mode:"timed",seconds:30});
+    // Expiry alone does not promote a recording to reading or complete.
+    for (const html of timed) {
+        assert.match(html,/Capture time left/);
+        assert.match(html,/data-activity-end="31500"/);
+        assert.doesNotMatch(html,/nativeStop|networkNativeStop|Reading requests|capture complete/);
+    }
+    assert.doesNotMatch(views({...recording,mode:"timed",seconds:0})[0],/data-activity-end|time left/);
+    const reading=views({...recording,status:"reading",endedAt:32500,mode:"timed",seconds:30});
+    assert.match(reading[0],/Keep the phone connected/);
+    assert.match(reading[1],/data-activity-clock="capture:session:reading" data-activity-start="32500"/);
+    assert.doesNotMatch(reading[1],/data-activity-end|networkNativeStop/);
+    for (const status of ["empty","finished","error","timedOnly"]) {
+        const capture={...recording,id:"session",status};
+        assert.equal(stationActivity({...model,nativeCapture:capture},w),"");
+        assert.doesNotMatch(nativeCaptureStatus({capture},w,model),/data-activity-clock/);
+    }
+});
+
 test("a gesture finishing after stop is associated only if it overlapped this phone's capture",()=>{
     const mock={captureInfo:{status:"finished",device:"D",startedAt:20,endedAt:80},bench:{state:{device:"D"}},net:{},markers:[],changed(){}};
     const mark=(start,end)=>NetworkController.prototype.mark.call(mock,"gesture",start,end);

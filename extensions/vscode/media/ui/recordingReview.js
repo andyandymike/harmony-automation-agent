@@ -1,4 +1,5 @@
 import {actionButton,escapeHtml as h} from "./controls.js";
+import {itemMenu} from "./itemActions.js";
 
 const needsReview = step=>step.capture==="pending" || step.capture==="position";
 
@@ -62,6 +63,102 @@ export function undoRepair(draft,w,busy) {
         {disabled:busy,attrs:{"data-rec":"undo"}}) : "";
 }
 
+// A late touch can still turn a clean draft into one that needs a decision.
+// The host checks the final list again before entering the normal save flow.
+function needsDecision(draft,summary) {
+    return Boolean(draft.phoneWarning || draft.uncertain || draft.review || summary.pending || summary.unsupported);
+}
+
+function finishControls(draft,summary,w,t) {
+    const queued=Boolean(draft.queuedSaveName);
+    const blocked=needsDecision(draft,summary);
+    const progress=draft.phoneStatus==="recordingPhoneVerified" ? t.recordingPhoneVerified || w("Verification complete.","核验完成。") :
+        draft.phoneStatus==="recordingPhoneVerifying" ? t.recordingPhoneVerifying : t.recordingPhoneClosing;
+    const detail=blocked ? w("Review the steps before saving. This draft will not save automatically.",
+        "这份草稿需要人工核对，请检查步骤后手动保存。") :
+        queued && draft.choosingSaveFolder ? w("Choose a folder in VS Code, or close the picker to cancel.",
+            "请在 VS Code 中选择保存目录，关闭选择框可取消保存。") :
+        queued ? w("Folder selected. The case will save automatically if verification passes.",
+            "已选好目录，核验通过后将自动保存。") :
+        w("You can name the case and choose a folder now.","可先填写用例名称并选择保存目录。");
+    const label=queued ? w("Cancel automatic save","取消自动保存") : w("Save after verification","核验完成后保存");
+    return {
+        button:actionButton(label,{primary:!queued,disabled:!draft.finishId || !queued && blocked,attrs:{
+            id:"recording-queue-save","data-queue-save":queued?"cancel":"queue","data-finish-id":draft.finishId,
+            "aria-describedby":"recording-progress","data-name-error":w("Use a valid case name of up to 70 characters.",
+                "请输入不超过 70 个字符的有效用例名称。"),
+        }}),
+        status:'<p class="guide-copy" role="status" aria-atomic="true" id="recording-progress">'+
+            h(progress)+" "+h(detail)+"</p>",
+    };
+}
+
+// Only a click on this draft's dedicated button may queue or cancel a save.
+// Enter in the name field and the workbench save shortcut never opt in.
+export function queueReviewClick(control,model,root,send) {
+    const action=control.dataset.queueSave;
+    if (!action) return false;
+    const draft=model?.draft;
+    const finishId=control.dataset.finishId;
+    if (control.disabled || !finishId || !draft?.finishing || draft.finishId!==finishId ||
+        model.recording || model.tool!=="recordings") return true;
+    if (action==="cancel" && draft.queuedSaveName) {
+        send({type:"cancelRecordingSave",finishId});
+    } else if (action==="queue" && !draft.queuedSaveName && !needsDecision(draft,reviewStatus(draft.steps))) {
+        const input=root.querySelector("#recording-name");
+        if (!input || input.disabled || input.readOnly) return true;
+        const recordingName=input.value.trim();
+        // Mirror safeCaseName for immediate feedback. The host validates independently.
+        const valid=recordingName.length<=70 && /^[\p{L}\p{N}_-]+(?:[ .][\p{L}\p{N}_-]+)*$/u.test(recordingName) &&
+            !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(recordingName);
+        if (!valid) {
+            input.setCustomValidity(control.dataset.nameError);
+            input.reportValidity();
+            input.addEventListener("input",()=>input.setCustomValidity(""),{once:true});
+            return true;
+        }
+        send({type:"queueRecordingSave",finishId,recordingName});
+    }
+    return true;
+}
+
+// Keep the append-only log while the phone drains its final events. The
+// editor must not make a decision from an incomplete list or end screen.
+export function reviewStage(draft,{name,dimensions,w,t,busy,selecting},editor) {
+    const summary=reviewStatus(draft.steps);
+    const blocked=busy || draft.finishing;
+    const locked=blocked || !summary.canSave || draft.uncertain;
+    const action=(text,type,disabled)=>actionButton(text,{disabled,attrs:{"data-type":type}});
+    const more=action(w("Edit case…","编辑用例…"),"caseReview",locked) +
+        action(w("Save as JSON…","另存为 JSON…"),"savePlan",locked) + action(t.discard+"…","discardRecord",blocked);
+    const finish=draft.finishing && finishControls(draft,summary,w,t);
+    const queued=finish && draft.queuedSaveName;
+    const status=finish ? finish.status :
+        draft.phoneWarning ? `<p class="setup-note" role="alert">${h(t.recordingPhoneIncomplete)}</p>` :
+        summary.next<0 && summary.canSave ? `<p class="guide-copy" role="status">${draft.canUndoRepair ?
+            w("Draft updated. Save and replay to verify the changes.","草稿已更新，可直接保存。请通过回放验证修改。") :
+            w("Ready to save. Verify the case in replay.","可以直接保存。保存后请通过回放验证。")}</p>` : "";
+    return `<section class="review-stage"><header class="stage-head"><p class="kicker">${dimensions}</p><h1>${h(t.reviewTitle)}</h1>
+        <div class="toolbar recording-save" data-item-actions="recording" aria-busy="${Boolean(busy && !finish)}">
+          <label for="recording-name">${w("Case name","用例名称")}</label>
+          <input id="recording-name" maxlength="70" value="${h(queued || name)}" ${queued ? "readonly" : busy && !finish ? "disabled" : ""}>
+          ${finish ? finish.button : actionButton(w("Save case","保存用例"),{primary:true,disabled:locked,attrs:{"data-type":"saveRecordingCase",
+            id:"recording-save-case",title:locked?undefined:t.reviewHint,"aria-keyshortcuts":"Control+S Meta+S"}})}
+          ${itemMenu(w("More recording actions","更多录制操作"),more,blocked)}
+        </div>${status}${draft.finishing ? "" : reviewNotice(summary,w,busy || selecting)}</header>
+        ${draft.finishing ? `<section class="review-body">
+            <h2 id="live-log-heading">${h(t.counter.replace("{n}",draft.steps.length))}</h2>
+            <div id="live-log-pages"></div>
+            <div id="live-step-log" role="region" aria-labelledby="live-log-heading" tabindex="0"></div>
+        </section>` : editor(summary)}</section>`;
+}
+
+export function saveReview(event,model,root) {
+    event.preventDefault();
+    if (event.repeat || model.busy || model.draft?.finishing || model.draft?.review) return;
+    root.querySelector("#recording-save-case")?.click();
+}
+
 function selectedOption(review) {
     if (!review.noMatch) return review.choices.find(c=>c.id===review.selected);
 }
@@ -96,6 +193,9 @@ export function reviewPanel(draft,info,w,busy,issue) {
             ${action("close",w("Back","返回"))}</header>
         <p class="rec-review-original">${h(info.title)} ${h(info.detail)} ${stepBadge(step,w)}</p>
         <p class="guide-copy">${issue?h(issue)+" ":""}${intro}</p>
+        ${review.range ? `<p class="setup-note">${h(w(
+            "Steps "+review.range.first+"–"+review.range.last+" lack clear results. Check the sequence before choosing each target.",
+            "第 "+review.range.first+"–"+review.range.last+" 步的结果都无法确认。请按实际操作顺序逐步核对。"))}</p>` : ""}
         <p class="guide-copy">${hint}</p>
         ${hasChoices?`<div id="rec-options" role="group" data-scroll-key="${h(review.id)}" aria-label="${w("Recorded elements","录制时的元素")}">${options}</div>
             <p id="rec-choice-status" role="status">${h(message)}</p>`:""}
@@ -110,7 +210,7 @@ export function reviewPanel(draft,info,w,busy,issue) {
 }
 
 export function reviewMessage(draft,{rec:action,index,option}) {
-    if (draft.uncertain) return;
+    if (draft.uncertain || draft.finishing) return;
     const {review}=draft;
     const message={type:"recordingReview",action,revision:draft.stepRevision || 0};
     if (!review) {

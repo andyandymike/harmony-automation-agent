@@ -1,5 +1,23 @@
 # Harmony Agent for VS Code changelog
 
+## 0.20.52
+
+- Pause and resume a recording. Wait for the pause confirmation before adjusting the phone. Resuming reads a fresh screen. Preview taps give immediate feedback, and pending decisions have their own labels.
+- Name a case and choose its local folder while the last touches arrive. **Save after verification** is optional and can be cancelled. Incomplete or unresolved steps keep the draft open.
+- Show elapsed time, retry countdowns, progress and next actions across connection, case authoring, recording, replay, debugging, exploration, AI and network capture. Stop a device search without accepting late results.
+- Read up to eight case entries in parallel and leave a full idle interval after each element sample. Suspend timers on hidden pages.
+
+## 0.20.51
+
+- Open the draft as soon as phone recording stops. Show late steps as they arrive and keep the list browsable during final verification. Enable edits and saving once the recording is ready for review.
+- Measure elapsed time while waiting for delayed phone actions. Continue reading after new data arrives and flag incomplete rows at the deadline.
+
+## 0.20.50
+
+- Read per-touch layouts from the phone recorder with the bundled runtime. Avoid concurrent UiTest reads, wait for late touches at stop and cancel a conflicting preview tap during automatic source selection.
+- Verify checkbox and picker changes against consecutive layouts. Preserve uncertain touches for review in their original order, flag consecutive unclear results and warn when the final screen disagrees with the recording.
+- Show optional HiDumper hover hints while the full preview tree is being checked. Add settings for native recording layouts and Inspector hints.
+
 ## 0.20.49
 
 - Accept a single provisional tap as soon as a new preview page appears. Show it separately while the previous step finishes. Verify the stable image and the element before sending it, with no automatic coordinate fallback.

@@ -17,7 +17,8 @@ const { pageView, recordedPlan, moveListItem, runView, withAuthoredTargets, comp
 const { summarizePlan, caseExplorationCheckpoints } = require("./planSummary");
 const { startRecorder, replayGesture, validateRecording } = require("./deviceRecorder");
 const { controlCommands, controlTarget, sameRecordedTarget, phoneTouchHits, scrollDirection, boundaryControls, buttonLabelTarget } = require("./controlRecording");
-const { acceptPhonePage, resolvePhoneStep, transientLayout } = require("./phoneRecording");
+const { enqueuePhoneStep, differentEnd } = require("./phoneCapture");
+const { acceptPhonePage, transientLayout } = require("./phoneRecording");
 const {canPressDirect} = require("../media/pressTarget");
 const {dialogContent} = require("../media/elementsLocator");
 const { LiveDevicePanel } = require("./liveDevicePanel");
@@ -35,6 +36,7 @@ const { NetworkController } = require("./networkController");
 const { readWorkflow, requireExecutableWorkflow } = require("./workflowFile");
 const { hasRuleSteps, validateRuleStep, saveRulePlanForRun } = require("./caseRuleSteps");
 const { runCasePlan } = require("./workflowWorker");
+const deferredSave = require("./deferredRecordingSave");
 const { readiness, safeCaseName, writeCase, findCase, startPytest } = require("./pytestCase");
 const { CaseLibrary, createBdd, readCaseMetadata } = require("./caseLibrary");
 const { restorePresentation, pageCue, stepEvidence, pendingCaseWork } = require("./casePresentation");
@@ -68,7 +70,7 @@ const toolMessages = new Map([
 const networkDeviceActions = new Set(["networkNative", "networkNativeChoose", "networkNativeTimed", "networkMap",
     "networkStep", "networkExplorationStep"]);
 const localCaseActions = new Set(["openPlan", "editPlan", "caseOpen", "caseNew", "caseReview", "caseDuplicate", "caseRemove", "caseHideSelected", "caseRestore",
-    "caseCancel", "caseMoveStep", "caseStepAction", "caseEdit", "caseSave", "caseTargets", "openPytest", "repairApply", "repairDraft",
+    "caseCancel", "caseMoveStep", "caseStepAction", "caseEdit", "caseSave", "caseTargets", "createPytest", "openPytest", "repairApply", "repairDraft",
     "saveRecordingCase", "savePlan", "discardRecord", "restoreCoordinatePrompts", "recordingReview", "moveRecordedStep", "removeStep", "removeRecordedSteps", "undoRecordedRemoval", "report", "step"]);
 
 class Workbench {
@@ -133,7 +135,7 @@ class Workbench {
         context.subscriptions.push(this.caseRunReports,this.testRunOverview);
         this.recordingView = this.state.mode;
         this.projectRuntime = new ProjectRuntime(vscode, context, () => this.language, () =>
-            this.runtimeOperation || this.state.recording || this.networks.activeCapture || this.closingRuntime);
+            this.runtimeOperation || this.state.recording || this.state.draft?.finishing || this.networks.activeCapture || this.closingRuntime);
         const manager = this.projectRuntime;
         if (context.globalState) manager.tools = new Environment(vscode, context, () => this.language, () =>
             !manager.disposed && vscode.workspace.isTrusted && manager.current.kind === "settings" &&
@@ -191,7 +193,7 @@ class Workbench {
 
     get recordingControls() {
         const {recording, draft} = this.state;
-        return recording && draft?.location !== "phone" && draft?.stepFormat === "controls";
+        return recording && !draft?.paused && !draft?.pausePhase && draft?.location !== "phone" && draft?.stepFormat === "controls";
     }
 
     get fullControlTree() {
@@ -222,6 +224,7 @@ class Workbench {
             localResourceRoots: [media, vscode.Uri.file(this.stateDir), vscode.Uri.file(this.pytestArtifactDir),vscode.Uri.file(this.previewDir)],
         });
         this.panel = panel;
+        this.lookupPaused=false;
         const webview = panel.webview;
         const resource = name => webview.asWebviewUri(vscode.Uri.joinPath(media, name));
         const live = this.livePanel = new LiveDevicePanel(this, panel);
@@ -241,8 +244,15 @@ class Workbench {
                     if (!this.state.draft) await Promise.all([this.loadTestLibrary(panel), initialDevices || this.listDevices()]);
                     initialDevices = undefined;
                 }
+            } else if (message.type==="queueRecordingSave" || message.type==="cancelRecordingSave") {
+                await deferredSave.handle(this,vscode,message);
             } else if (message.type === "workspaceTab") {
                 await this.openTool(message.view);
+            } else if (message.type==="cancelDeviceLookup") {
+                if (this.deviceLookup?.applying || (!this.deviceLookup && !this.waitTimer)) return;
+                this.lookupPaused=true;
+                this.cancelDeviceLookup();
+                this.publish();
             } else if (message.type === "devices") {
                 await this.listDevices();
             } else if (message.type.startsWith("exploration")) {
@@ -256,7 +266,7 @@ class Workbench {
                     (message.type === "view" && message.view === "inspect")) {
                 await this.openTool(message.type === "view" ? "inspect" : toolMessages.get(message.type));
             } else if (message.type.startsWith("element")) {
-                await this.perform(() => this.elements.handle(message),{
+                await this.perform(() => this.elements.handle(message),{operation:message.type,
                     runtime:!["elementCopySelected","elementUnwatch","elementUndoUnwatch","elementUnwatchSelected","elementRemoveSelected","elementUndoRemoval"].includes(message.type)});
             } else if (message.type === "networkNativeStop" || message.type === "networkCopyRetained") {
                 // Stopping the recorder and copying archived data also work during a phone action.
@@ -264,7 +274,7 @@ class Workbench {
                 catch (error) { this.networks.showError(error); }
             } else if (message.type.startsWith("network")) {
                 if (this.state.busy && message.revision) return this.networks.rejectBusy(message);
-                await this.perform(() => this.networks.handle(message), {runtime:networkDeviceActions.has(message.type)});
+                await this.perform(() => this.networks.handle(message), {operation:message.type,runtime:networkDeviceActions.has(message.type)});
             } else if (message.type.startsWith("flowDebug")) {
                 await this.flowDebugger.handle(message);
             } else if (message.type === "stopRun") {
@@ -275,7 +285,7 @@ class Workbench {
                     this.publish();
                 }
             } else if (message.type === "problemExport") {
-                await this.perform(() => exportProblemClip(this,vscode,message));
+                await this.perform(() => exportProblemClip(this,vscode,message),{operation:message.type});
             } else if (message.type === "caseFullReport") {
                 await this.caseRunReports.open(message.id,message.index);
             } else if (message.type === "caseExportReport") {
@@ -284,6 +294,8 @@ class Workbench {
                 await this.testRunOverview.open();
             } else if (message.channel === "live") {
                 await live.receive(message);
+            } else if (message.type === "stopRecord" && this.capture) {
+                await this.finishPhoneDraft();
             } else if (message.type === "liveDevice") {
                 this.openLiveDevice();
             } else if (message.type === "askAI") {
@@ -339,10 +351,10 @@ class Workbench {
                         session:message.session,sourceId:message.sourceId,request:message.request,...result});
                 });
             } else if (message.type === "caseCompose") {
-                await this.perform(()=>this.composition.handle(message),{
+                await this.perform(()=>this.composition.handle(message),{operation:"caseCompose",
                     runtime:["runExplore","verifyUpdate","revisionRun","revisionVerify"].includes(message.action)});
             } else {
-                await this.perform(() => this.dispatch(message), {runtime:!localCaseActions.has(message.type) || Boolean(message.fromRun) ||
+                await this.perform(() => this.dispatch(message), {operation:message.type,runtime:!localCaseActions.has(message.type) || Boolean(message.fromRun) ||
                     (message.type === "caseTargets" && message.live === true) || (message.type==="discardRecord" && this.state.recording)});
                 if (message.type==="caseOpen" && message.preview && this.panel===panel)
                     void webview.postMessage({type:"caseLibraryPreviewed",id:message.id});
@@ -365,6 +377,7 @@ class Workbench {
         });
         panel.onDidDispose(() => {
             if (this.panel !== panel) return;
+            deferredSave.clear(this.state.draft);
             this.panel = this.livePanel = undefined;
             this.cancelDeviceLookup();
             const previewDone=this.elements.clearPreview();
@@ -504,7 +517,7 @@ class Workbench {
             } catch (error) {
                 if (!signal.aborted) void vscode.window.showErrorMessage(error.message);
             }
-        },{runtime:false});
+        },{runtime:false,operation:"selectModel"});
     }
 
     async modelAsk(signal, onRetry) {
@@ -572,7 +585,7 @@ class Workbench {
         const controller = new AbortController();
         const job = this.aiJob = { kind, controller };
         const key = kind === "exchange" ? exchangeId : kind === "diagnosis" ? run.entry.id + "/" + (failure ? "failure" : run.selected) : device;
-        const result = this.state.aiResults[kind] = { key, goal, provider: this.aiProvider, status: "running", steps: [] };
+        const result = this.state.aiResults[kind] = { key, goal, provider: this.aiProvider, status: "running", startedAt:Date.now(), steps: [] };
         if (kind === "phone") {
             this.phoneTasks ??= new Map();
             result.id = randomUUID();
@@ -695,15 +708,21 @@ class Workbench {
         const capture = this.networks.activeCapture && this.networks.captureInfo;
         const active = this.state.run;
         void this.panel.webview.postMessage({
-            state: {...this.state,...report,connectionPhase:this.connectionPhase,testView:report.repairInProgress ? "run" : this.recordingView, runtimeName: this.projectRuntime.current.name,
+            state: {...this.state,...report,connectionPhase:this.connectionPhase,
+                nextDisplayAt:this.livePanel?.error && this.livePanel.device===this.state.device ?
+                    this.livePanel.retryAt : undefined,
+                lookupCancellable:Boolean(this.waitTimer || (this.deviceLookup && !this.deviceLookup.applying)),
+                testView:report.repairInProgress ? "run" : this.recordingView, runtimeName: this.projectRuntime.current.name,
                 aiProvider:this.aiProvider, copilotModel:this.copilotModel, activeCopilotModel:this.activeCopilotModel,
                 runtimeError: this.projectRuntime.current.error,
                 failureReview: reviewCaseFailure(report.run),
                 activeRun: active?.entry?.status === "running" ? {
                     id:active.entry.id, source:active.entry.source, name:active.entry.plan?.name, device:active.entry.device,
+                    startedAt:Date.parse(active.entry.time),
                     canStop:active.canStop, stopping:active.stopping, step:active.steps?.at(-1)?.path,
                 } : undefined,
-                nativeCapture: capture ? {id:capture.id,device:capture.device,bundle:capture.bundle,status:capture.status,mode:capture.mode} : undefined,
+                nativeCapture: capture ? {id:capture.id,device:capture.device,bundle:capture.bundle,status:capture.status,mode:capture.mode,
+                    seconds:capture.seconds,startedAt:capture.startedAt,endedAt:capture.endedAt} : undefined,
                 ...(this.state.tool !== "network" && {network:undefined,networkDraft:undefined}),
                 nativeCaptureActive:Boolean(this.networks.activeCapture)},
             text,
@@ -728,11 +747,20 @@ class Workbench {
             uncertain && this.text.recordingCheckPhone].filter(Boolean).join(" · ");
     }
 
-    async perform(action, { runtime = true, inspector = false } = {}) {
-        if (this.state.busy) return this.text.deviceBusy;
+    waitStage(stage) {
+        const task=this.state.waitTask;
+        if (!task || task.stage===stage) return;
+        task.stage=stage;
+        this.publish();
+    }
+
+    async perform(action, { runtime = true, inspector = false, operation: kind } = {}) {
+        if (this.state.busy || this.state.draft?.finishing) return this.text.deviceBusy;
         if (inspector && this.elements.picking && !this.state.draft) this.inspectorPhase="controls";
         this.actionController = new AbortController();
         this.state.busy = true;
+        this.state.waitTask={id:randomUUID(),startedAt:Date.now(),
+            kind:typeof kind==="string" && /^[a-zA-Z]{1,48}$/.test(kind) ? kind : inspector ? "observe" : "work"};
         this.state.error = "";
         this.publish();
         // A newly reopened editor may still be releasing the previous display and recorder.
@@ -761,12 +789,14 @@ class Workbench {
             this.pendingAction = undefined;
             this.actionController = undefined;
             this.state.busy = false;
+            delete this.state.waitTask;
             this.publish();
             void this.initializeTool();
         }
     }
 
     async dispatch(message) {
+        if (this.state.draft?.finishing) return;
         if (this.state.draft?.uncertain && message.type!=="discardRecord")
             throw new Error(this.text.recordingCheckPhone);
         if (this.state.tool === "recordings" && this.state.caseReview &&
@@ -846,6 +876,7 @@ class Workbench {
 
     async openTool(tab) {
         if (!workspaceTools.has(tab)) return;
+        if (tab!=="recordings") deferredSave.clear(this.state.draft);
         if (this.state.tool !== tab || !this.panel || (tab==="network" && !this.state.network && !this.state.networkLoading))
             this.pendingTool = tab;
         this.state.tool = tab;
@@ -891,7 +922,7 @@ class Workbench {
         this.publish();
         if (view === "recordings") await this.loadTestLibrary(this.panel);
         if (view === "workflow") await this.refreshPlanSummary();
-        if (view === "history") await this.perform(() => this.explorations.history());
+        if (view === "history") await this.perform(() => this.explorations.history(),{operation:"history"});
     }
 
     openLiveDevice() {
@@ -907,7 +938,7 @@ class Workbench {
     async sendLiveGesture(device, input, isCurrent, sessions, anchor, photo, screen=this.livePanel?.screenRevision, pipeline) {
         if (this.state.deviceDisconnected || this.state.device !== device || !isCurrent()) return this.text.liveChanged;
         const {draft, recording} = this.state;
-        if (draft && (!recording || draft.uncertain || draft.location === "phone")) return this.text.liveRecording;
+        if (draft && (!recording || draft.uncertain || draft.paused || draft.pausePhase || draft.location === "phone")) return this.text.liveRecording;
         const capture=this.capture, touches=capture?.touches;
         const origin=this.recordingControls && input.kind==="click" &&
             this.livePanel?.pairedControls(capture ? capture.page : this.state.page,screen,input);
@@ -952,7 +983,7 @@ class Workbench {
                 evidence.remember=approved==="remember";
             }
             await this.sendCoordinateGesture(device,input,isCurrent,sessions,evidence);
-        });
+        },{operation:"gesture"});
         return cancelled && !error ? {cancelled:true} : error;
     }
 
@@ -1118,13 +1149,14 @@ class Workbench {
 
     canWaitForDevice() {
         const state=this.state;
-        return this.panel?.visible && !state.devices.length && !state.deviceDisconnected && !state.draft &&
+        return !this.lookupPaused && this.panel?.visible && !state.devices.length && !state.deviceDisconnected && !state.draft &&
             (!state.deviceLookupError || this.transientLookup) && !this.networks.activeCapture && !this.projectRuntime.current.error;
     }
 
     stopWaiting() {
         clearTimeout(this.waitTimer);
         this.waitTimer=undefined;
+        delete this.state.nextLookupAt;
         this.emptyProbes=0;
     }
 
@@ -1132,11 +1164,15 @@ class Workbench {
         if (!this.canWaitForDevice() || this.waitTimer || this.deviceLookup) return;
         const delay=[800,1500,3000,5000][this.emptyProbes||0] ?? 10000;
         this.emptyProbes=(this.emptyProbes||0)+1;
+        this.state.nextLookupAt=Date.now()+delay;
         this.waitTimer=setTimeout(()=>{
             this.waitTimer=undefined;
+            delete this.state.nextLookupAt;
             if (!this.canWaitForDevice()) return;
-            if (this.state.busy) this.waitForDevice();
-            else void this.listDevices(true);
+            if (this.state.busy) {
+                this.waitForDevice();
+                this.publish();
+            } else void this.listDevices(true);
         },delay);
         this.waitTimer.unref?.();
     }
@@ -1149,9 +1185,11 @@ class Workbench {
     }
 
     listDevices(retry=false) {
+        if (!retry) this.lookupPaused=false;
         if (this.deviceLookup) return this.deviceLookup.done;
         clearTimeout(this.waitTimer);
         this.waitTimer=undefined;
+        delete this.state.nextLookupAt;
         if (!retry) this.emptyProbes=0;
         const job = this.deviceLookup = { panel: this.panel, controller: new AbortController(),retry };
         this.state.discoveringDevices = !retry;
@@ -1186,6 +1224,7 @@ class Workbench {
         while (this.deviceLookup === job && this.pendingAction) await this.pendingAction.catch(() => {});
         const current = () => this.deviceLookup === job && this.panel === job.panel && this.projectRuntime.current === job.runtime;
         if (!current()) return;
+        job.applying=true;
         this.state.devices = devices.map(device => device.id);
         const missing = !this.state.devices.includes(this.state.device);
         if (missing) {
@@ -1231,7 +1270,9 @@ class Workbench {
         if (this.state.caseReview?.pendingSave) throw new Error(this.text.stationEditFirst);
         if (this.state.caseReview?.stepTargets?.live && this.state.device) {
             const proceed = this.text.stationSwitch;
+            this.waitStage("confirmChoice");
             if (await vscode.window.showWarningMessage(this.text.stationSwitchTarget,{modal:true},proceed) !== proceed) return;
+            this.waitStage("device");
         }
         if (!this.state.deviceDisconnected && this.state.device) {
             await this.networks.disconnectPhone(this.state.device);
@@ -1311,6 +1352,7 @@ class Workbench {
     }
 
     async readPage(fullControls) {
+        if (this.capture && !this.capture.stoppedAt) throw new Error(this.text.recordingPhoneLocked);
         if (fullControls && this.recordingWorker) {
             const worker = await this.readyRecordingWorker();
             if (worker) {
@@ -1339,8 +1381,10 @@ class Workbench {
         this.requireDevice();
         if (!this.state.page) throw new Error(this.text.invalidObservation);
         if (this.state.draft) throw new Error(this.text.activeRecording);
+        this.waitStage("enterBundle");
         const app = (await vscode.window.showInputBox({ prompt: this.text.bundleInput, ignoreFocusOut: true }))?.trim();
         if (!app) return;
+        this.waitStage("openApp");
         this.state.page = undefined;
         this.state.liveImage = undefined;
         const result = await this.agent.call("open", { session: this.session, app, ...this.pageOptions });
@@ -1445,18 +1489,13 @@ class Workbench {
 
     async setRecordingMode(stepFormat) {
         const {draft,recording} = this.state;
-        if (!recording || !draft || draft.stepFormat === stepFormat || !["controls","coordinates"].includes(stepFormat)) return;
+        if (!recording || !draft || draft.paused || draft.pausePhase || draft.stepFormat === stepFormat || !["controls","coordinates"].includes(stepFormat)) return;
         draft.stepFormat = stepFormat;
         if (stepFormat !== "controls") return;
         const capture = this.capture;
-        if (capture) {
-            this.refreshPhoneRecordingPage(capture,draft);
-            await capture.refresh;
-        } else {
-            await this.refreshInspector();
-        }
-        // A page captured after the first gesture cannot describe the starting state.
-        if (!draft.steps.length && !capture?.touches && !draft.start.length)
+        if (!capture) await this.refreshInspector();
+        // During phone capture only the recorder may obtain new control trees.
+        if (!draft.steps.length && !capture?.received && !draft.start.length)
             draft.start = boundaryControls(capture ? capture.page : this.state.page);
     }
 
@@ -1475,12 +1514,12 @@ class Workbench {
         this.state.tool = "recordings";
         this.openRecordingWorker();
         const beforeRead=this.livePanel?.screenRevision;
-        let initialPage, retryInitial=false;
+        let initialPage;
         try {
             if (controls && !onPhone) await this.observe(undefined, true);
-            initialPage = controls && onPhone ? await this.readPage(true).catch(error => {
-                retryInitial=transientLayout(error);
-            }) : this.state.page;
+            // Retry a malformed initial tree only before UiTest starts monitoring.
+            initialPage = controls && onPhone ? await this.readPage(true).catch(error =>
+                transientLayout(error) ? this.readPage(true).catch(()=>undefined) : undefined) : this.state.page;
         } catch (error) {
             this.closeRecordingWorker();
             throw error;
@@ -1501,44 +1540,70 @@ class Workbench {
         this.recordingSource.begin(draft);
         if (controls) this.livePanel?.pairControls(initialPage,beforeRead);
         if (!onPhone) return;
+        this.waitStage("phoneMonitor");
+        return this.startPhoneRecording(draft,initialPage,beforeRead);
+    }
 
+    async startPhoneRecording(draft,initialPage,beforeRead,resuming=false) {
+        if (resuming) this.waitStage("resumeMonitor");
+        const automatic=draft.location==="auto", controls=draft.stepFormat==="controls";
         this.state.page = undefined;
         this.state.liveImage = undefined;
-        const capture = this.capture = {touches:0};
+        const capture = this.capture = {touches:0,received:0};
         if (controls) {
             acceptPhonePage(capture,initialPage,0);
             if (draft.deferred && initialPage) capture.imageKey=this.livePanel?.phoneImageKey(beforeRead);
         }
+        const worker=this.recordingWorker;
         capture.ready = startRecorder({
-            // UiTest cannot start reporting touch targets halfway through a recording.
             device: this.state.device, hdcPath: projectHdc(this), withControls: true,
-            onStep: (step, control) => {
-                if (this.capture !== capture) return;
-                if (draft.location === "auto" && !capture.previewStarting) draft.location = "phone";
-                this.recordPhoneStep(capture,draft,step,control);
+            withLayouts: !!worker && !worker.closed && this.config.get("recordingPhoneLayouts",true),
+            onStep: (step,control,meta) => {
+                if (this.capture!==capture || this.state.draft!==draft) return;
+                if (draft.location==="auto") draft.location="phone";
+                const elements=draft.stepFormat==="controls";
+                const photo=draft.deferred && this.livePanel?.phoneImage(capture.imageKey);
+                capture.imageKey=undefined;
+                if (meta?.layout && !capture.closing) {
+                    draft.phoneStatus="recordingPhoneChecking";
+                    this.publish();
+                }
+                const queue=enqueuePhoneStep(capture,worker,{step,control,meta,elements},result=>{
+                    if (this.capture!==capture || this.state.draft!==draft) return;
+                    if (!capture.closing && capture.received===capture.touches)
+                        draft.phoneStatus=capture.handle?.layouts===false && elements ?
+                            "recordingLayoutUnavailable" : "recordingPhoneReady";
+                    this.savePhoneStep(capture,draft,result,step,control,elements,photo);
+                });
+                queue?.catch(()=>{ draft.phoneWarning=true; });
             },
             onError: async error => {
-                if (capture.pending) await capture.pending;
-                if (this.capture !== capture) return;
-                this.capture = undefined;
-                if (automatic) {
-                    draft.location = "preview";
-                    draft.phoneUnavailable = true;
+                if (this.capture!==capture || capture.closing) return;
+                await capture.processing;
+                await capture.pending;
+                if (this.capture!==capture || capture.closing) return;
+                this.capture=undefined;
+                delete draft.phoneStatus;
+                if (automatic && !capture.received) {
+                    draft.location="preview";
+                    draft.phoneUnavailable=true;
                 } else {
-                    this.state.recording = false;
+                    this.state.recording=false;
                     this.closeRecordingWorker();
-                    this.state.mode = "workflow";
-                    this.state.error = this.errorMessage(error);
+                    this.state.mode="workflow";
+                    draft.phoneWarning=true;
+                    this.state.error=this.errorMessage(error);
                 }
                 this.publish();
             },
         });
         try {
-            capture.handle = await capture.ready;
-            if (retryInitial && this.capture===capture && !capture.touches)
-                this.refreshPhoneRecordingPage(capture,draft,false);
+            capture.handle=await capture.ready;
+            if (!capture.received && capture.handle.layouts===false && controls)
+                draft.phoneStatus="recordingLayoutUnavailable";
         } catch (error) {
             if (this.capture === capture) this.capture = undefined;
+            if (resuming) throw error;
             if (automatic) {
                 draft.location = "preview";
                 draft.phoneUnavailable = true;
@@ -1552,26 +1617,20 @@ class Workbench {
         }
     }
 
-    recordPhoneStep(capture, draft, step, control) {
-        // The physical touch already happened. Resolve against its original tree and mode
-        // immediately, even when a previous touch is still awaiting the user's decision.
-        const elements = draft.stepFormat === "controls";
-        const page=capture.page,imageKey=capture.imageKey;
-        capture.imageKey=undefined;
-        const {step:resolved,issue} = resolvePhoneStep(capture,step,control,elements);
-        if (elements) this.refreshPhoneRecordingPage(capture,draft);
+    savePhoneStep(capture,draft,result,step,control,elements,photo) {
+        const {before:page,step:resolved,issue,reviewable}=result;
         if (draft.deferred) {
             // The touch already happened. Preserve order, never inject a second tap.
             const saved={...resolved};
             if (issue) {
                 saved.capture=draft.autoCoordinates ? "position" : "pending";
                 // Without corroborating native evidence this may be the previous page.
-                const verified=page?.complete && !page.truncated && step.input.kind==="click" &&
+                const verified=reviewable ?? (page?.complete && !page.truncated && step.input.kind==="click" &&
                     control?.bundleName && control.type && control.bounds &&
                     ["left","right","top","bottom"].every(k=>Number.isFinite(control.bounds[k])) &&
-                    phoneTouchHits(page,step,control).length===1;
+                    phoneTouchHits(page,step,control).length===1);
                 journal.remember(draft,saved,{page:verified ? page : undefined,
-                    photo:verified && this.livePanel?.phoneImage(imageKey),issue,native:true});
+                    photo:verified && photo,issue,native:true});
             } else if (!elements && saved.command==="deviceGesture") saved.capture="manual";
             draft.steps.push(saved);
             this.publish();
@@ -1601,59 +1660,57 @@ class Workbench {
     }
 
     async startPreviewRecording(draft) {
-        const capture = this.capture;
+        const capture=this.capture;
         if (capture) {
-            // Stop and drain the phone monitor before injecting any preview gesture.
-            capture.previewStarting = true;
+            // A physical touch can surface seconds after the user performed it.
+            // Never inject a competing preview gesture into a changed page.
             try {
                 await this.closePhoneRecording(capture);
+                if (capture.incomplete) throw new Error(this.text.recordingPhoneIncomplete);
+                if (capture.received) throw new Error(this.text.recordingPhoneFirst);
             } catch (error) {
-                draft.end = [];
-                this.state.recording = false;
+                draft.end=[];
+                delete draft.phoneStatus;
+                if (capture.incomplete || !capture.stoppedAt) draft.phoneWarning=true;
+                this.state.recording=false;
                 this.closeRecordingWorker();
-                this.state.mode = "workflow";
+                this.state.mode="workflow";
                 throw error;
             } finally {
-                if (this.capture === capture) this.capture = undefined;
+                if (this.capture===capture) this.capture=undefined;
             }
         }
-        draft.location = "preview";
+        delete draft.phoneStatus;
+        draft.location="preview";
     }
 
     closePhoneRecording(capture) {
-        return capture.closing ??= Promise.resolve(capture.handle || capture.ready).then(async handle => {
-            try { await handle.stop(); }
-            finally {
+        if (capture.closing) return capture.closing;
+        const draft=this.state.draft;
+        draft.phoneStatus="recordingPhoneClosing";
+        capture.closing=Promise.resolve(capture.handle || capture.ready).then(async handle=>{
+            try {
+                const result=await handle.stop();
                 capture.stoppedAt=Date.now();
-                await Promise.all([capture.refresh,capture.pending]);
+                if (result?.incomplete) capture.incomplete=draft.phoneWarning=true;
+            } catch (error) {
+                draft.phoneWarning=true;
+                throw error;
+            } finally {
+                // Draining may itself deliver events. Finish classification, then
+                // the older non-webview confirmation path, in that order.
+                await capture.processing;
+                await capture.pending;
             }
         });
+        this.publish();
+        return capture.closing;
     }
 
-    refreshPhoneRecordingPage(capture, draft, retry = true) {
-        if (capture.refresh || capture.closing || draft.stepFormat !== "controls") return;
-        const touches = capture.touches;
-        const beforeRead=this.livePanel?.screenRevision;
-        // Skip promotion when another touch arrived during the tree read.
-        capture.refresh = this.readPage(true).catch(error => {
-            capture.readFailed=true;
-            capture.evidence=undefined;
-            // Retry a transient malformed layout once, only while still observing the same page.
-            if (retry && this.capture===capture && capture.touches===touches && !capture.closing &&
-                draft.stepFormat==="controls" && transientLayout(error))
-                return this.readPage(true).catch(()=>undefined);
-        }).then(page => {
-            if (this.capture === capture) {
-                acceptPhonePage(capture,page,touches);
-                if (draft.deferred && page && capture.touches===touches)
-                    capture.imageKey=this.livePanel?.phoneImageKey(beforeRead);
-            }
-        }).finally(() => {
-            capture.refresh = undefined;
-            if (this.capture === capture && capture.touches !== touches) {
-                this.refreshPhoneRecordingPage(capture, draft);
-            }
-        });
+    finishPhoneDraft() {
+        // The recorder already owns a pinned runtime. A settings scan or a
+        // runtime picker must not hold up the stop signal or the first render.
+        return this.perform(()=>this.stopRecording(),{runtime:false,operation:"stopRecord"});
     }
 
     async stopRecording({discard = false} = {}) {
@@ -1661,22 +1718,39 @@ class Workbench {
         if (!this.state.recording || !draft) return;
         if (draft.uncertain && this.panel) throw new Error(this.text.recordingCheckPhone);
         const capture = this.capture;
+        let queued;
         let endPage = capture || draft.stepFormat !== "controls" ? undefined : this.state.page;
         try {
             if (capture) {
+                if (!discard) {
+                    // Publish a read-only draft immediately. Keep the capture
+                    // attached so late native events still append to this draft.
+                    draft.finishId=randomUUID();
+                    draft.finishing=true;
+                    this.state.recording=false;
+                    this.state.tool="recordings";
+                    this.state.mode="workflow";
+                }
                 await this.closePhoneRecording(capture);
-                // A final touch emitted during drain invalidates capture.page. Only a
-                // verified frame captured after the monitor stopped can replace the final read.
-                const age=Date.now()-capture.pageAt;
-                if (capture.page?.complete && !capture.page.truncated && capture.page.capturedAt &&
-                    capture.pageAt>=capture.stoppedAt && age>=0 && age<=1000) endPage=capture.page;
             }
-            // Review and checks depend on the whole draft, not the last switch position.
             if (draft.start.length || draft.steps.some(step => step.command !== "deviceGesture")) draft.stepFormat = "controls";
-            if (!endPage && draft.stepFormat === "controls" && draft.steps.length) {
-                endPage = await this.readPage(true).catch(() => undefined);
+            if (!discard && !draft.paused && !endPage && draft.stepFormat==="controls" && (draft.steps.length || capture?.page)) {
+                if (capture) {
+                    draft.phoneStatus="recordingPhoneVerifying";
+                    this.publish();
+                }
+                endPage=await this.readPage(true).catch(()=>undefined);
+                if (capture && (differentEnd(capture.page,endPage) || !endPage?.complete))
+                    draft.phoneWarning=true;
             }
+            if (draft.queuedSaveName && !discard) queued=await deferredSave.take(this,draft);
         } finally {
+            deferredSave.clear(draft);
+            delete draft.finishId;
+            delete draft.phoneStatus;
+            delete draft.finishing;
+            delete draft.paused;
+            delete draft.pausePhase;
             this.capture = undefined;
             this.state.recording = false;
             this.closeRecordingWorker();
@@ -1684,11 +1758,18 @@ class Workbench {
             journal.optimizeDraft(draft);
             draft.end = draft.stepFormat === "controls" ? boundaryControls(endPage) : [];
             this.state.mode = "workflow";
+            // A failed stop with no delivered events must also leave the
+            // provisional review. perform() reports the original stop error.
+            if (!draft.uncertain && !draft.steps.length && !draft.removedSteps?.length && this.state.draft===draft) {
+                if (draft.phoneWarning && !discard) this.state.error=this.text.recordingPhoneIncomplete;
+                this.state.draft = undefined;
+                this.state.mode = "recordings";
+            }
         }
         if (!discard && this.state.draft === draft) await this.recordingSource.complete(draft);
-        if (!draft.uncertain && !draft.steps.length && !draft.removedSteps?.length && this.state.draft===draft) {
-            this.state.draft = undefined;
-            this.state.mode = "recordings";
+        if (queued && this.panel===queued.panel && this.state.device===queued.device && this.state.draft===draft) {
+            this.waitStage("saveRecordingCase");
+            await this.saveRecordingCase({revision:draft.stepRevision||0,recordingName:queued.name},queued.folder);
         }
     }
 
@@ -1696,12 +1777,16 @@ class Workbench {
         const draft = this.state.draft;
         if (!draft || this.caseAuthoring.candidate) return;
         const hasSteps = () => Boolean(draft.uncertain || draft.steps.length || draft.removedSteps?.length);
-        const confirm = async () => await vscode.window.showWarningMessage(
-            this.text.discardAsk, {modal:true}, this.text.discard) === this.text.discard;
+        const confirm = async () => {
+            this.waitStage("confirmChoice");
+            return await vscode.window.showWarningMessage(
+                this.text.discardAsk, {modal:true}, this.text.discard) === this.text.discard;
+        };
         const asked = hasSteps();
         if (asked && !await confirm()) return;
         if (this.state.draft !== draft) return;
         if (draft.uncertain) journal.confirmOutcome(draft,draft.uncertain,false);
+        this.waitStage("discardRecord");
         await this.stopRecording({discard:true});
         // Stopping a phone capture can deliver the last gesture asynchronously.
         if (!asked && hasSteps() && !await confirm()) return;
@@ -1712,7 +1797,7 @@ class Workbench {
 
     planFromDraft({ startRef, goalRef, property, expected }) {
         const draft = this.state.draft;
-        if (draft?.review || draft?.uncertain || draft?.steps.some(s=>s.capture==="pending"))
+        if (draft?.finishing || draft?.review || draft?.uncertain || draft?.steps.some(s=>s.capture==="pending"))
             throw new Error(this.text.recordReviewFirst);
         if (!draft?.steps.length) throw new Error(this.text.emptyRecording);
         if (this.state.recording) throw new Error(this.text.activeRecording);
@@ -1730,7 +1815,7 @@ class Workbench {
 
     editRecordedSteps({type,index,indices,from,to,revision}) {
         const {draft,recording,caseReview,tool} = this.state;
-        if (!draft || recording || caseReview || draft.review || draft.uncertain || tool!=="recordings") return;
+        if (!draft || recording || draft.finishing || caseReview || draft.review || draft.uncertain || tool!=="recordings") return;
         const current = draft.stepRevision || 0;
         if (current!==revision && (type!=="removeStep" || revision!==undefined)) return;
         if (type==="moveRecordedStep") {
@@ -1751,7 +1836,7 @@ class Workbench {
         delete this.state.aiResults.check;
     }
 
-    async saveRecordingCase(message) {
+    async saveRecordingCase(message,recordingFolder) {
         const {tool, draft, recording} = this.state;
         if (tool!=="recordings" || recording || !draft?.steps.length || this.caseAuthoring.candidate ||
             message.revision!==(draft.stepRevision || 0)) return;
@@ -1759,7 +1844,7 @@ class Workbench {
         const c = this.caseAuthoring.candidate;
         if (!c || c.recording!==draft) return;
         try {
-            await this.caseAuthoring.save({id:c.id, name:c.name, revision:c.revision});
+            await this.caseAuthoring.save({id:c.id, name:c.name, revision:c.revision},recordingFolder);
         } finally {
             // Keep a partially written case available for the existing save retry.
             if (this.caseAuthoring.candidate===c && c.recording===this.state.draft && !c.uri && !c.revision)
@@ -1771,11 +1856,13 @@ class Workbench {
         const plan = this.planFromDraft(message);
         const activeFile = vscode.window.activeTextEditor?.document.uri;
         const folder = (activeFile && vscode.workspace.getWorkspaceFolder(activeFile)) || vscode.workspace.workspaceFolders?.[0];
+        this.waitStage("saveLocation");
         const uri = await vscode.window.showSaveDialog({
             filters: planFilters,
             defaultUri: folder && vscode.Uri.joinPath(folder.uri, "recording.plan.json"),
         });
         if (!uri) return;
+        this.waitStage("savePlan");
         await vscode.workspace.fs.writeFile(uri, Buffer.from(JSON.stringify(plan, null, 2) + "\n"));
         await this.setPlan(uri);
         this.state.draft = undefined;
@@ -1783,10 +1870,23 @@ class Workbench {
 
     async refreshCases(panel = this.panel) {
         const request = this.caseListRead = Symbol();
-        const cases = await this.caseLibrary.list(this.state.runs,{includeHidden:true});
-        if (this.caseListRead === request && this.panel === panel) {
-            this.knownCases = cases;
-            this.state.cases = cases.filter(item=>!item.hidden);
+        const current=()=>this.caseListRead===request && this.panel===panel;
+        let last=Date.now();
+        delete this.state.caseProgress;
+        const onProgress=(done,total)=>{
+            if (!current() || Date.now()-last<400 || done===total) return;
+            last=Date.now();
+            this.state.caseProgress={done,total};
+            this.publish();
+        };
+        try {
+            const cases = await this.caseLibrary.list(this.state.runs,{includeHidden:true,onProgress});
+            if (current()) {
+                this.knownCases = cases;
+                this.state.cases = cases.filter(item=>!item.hidden);
+            }
+        } finally {
+            if (current()) delete this.state.caseProgress;
         }
     }
 
@@ -1850,6 +1950,7 @@ class Workbench {
         const impact = uses.length ? "\n\n"+(zh ? "以下引用可继续使用各自保存的版本。\n" :
             "These references can continue with their saved versions.\n")+
             uses.map(use=>use.name+(use.before?" · "+use.before:"")).join("\n") : "";
+        this.waitStage("confirmChoice");
         const choice = await vscode.window.showWarningMessage(
             zh ? `如何移除「${item.name}」？` : `How should “${item.name}” be removed?`,
             {modal:true,detail:(folder ?
@@ -1857,6 +1958,7 @@ class Workbench {
                     "Move the case folder to Trash, or remove the entry from this workbench’s case library.\n"+folder.fsPath) :
                 (zh ? "从当前工作区的用例库移除，项目文件保留。" : "Remove the entry from this workspace’s case library and keep its project files."))+impact},
             ...(folder ? [libraryOnly,trash] : [libraryOnly]));
+        this.waitStage("indexCase");
         if (choice===trash && folder) {
             const current = await this.caseLibrary.managedFolder(uri);
             if (!current || current.fsPath!==folder.fsPath ||
@@ -1910,17 +2012,21 @@ class Workbench {
         if (issue) throw new Error(zh ? "请补齐控件步骤、起始条件和最终断言。录制草稿可选控件，已保存流程可编辑 JSON。" :
             "Add control steps, a starting precondition and a final assertion. Pick controls in the recording or edit the saved JSON.");
 
+        this.waitStage("chooseCaseFolder");
         const parent = await vscode.window.showOpenDialog({canSelectFolders: true, canSelectFiles: false, canSelectMany: false,
             defaultUri: vscode.workspace.workspaceFolders?.[0]?.uri, openLabel: zh ? "在此创建用例目录" : "Create case folder here"});
         if (!parent?.length) return;
         if (parent[0].scheme !== "file") throw new Error(zh ? "请选择本机项目目录。" : "Choose a local project folder.");
         const suggested = (selected?.name || "workflow").replace(/(?:\.plan)?\.json$/i, "");
+        this.waitStage("enterCaseName");
         const name = await vscode.window.showInputBox({ title: zh ? "新建 pytest 用例目录" : "New pytest case folder",
             prompt: zh ? "输入用例名称。目录中将包含流程 JSON 和 Python 测试文件。" : "Name the new folder for the workflow JSON and Python test.",
             value: safeCaseName(suggested) ? suggested : "workflow", ignoreFocusOut: true,
             validateInput: value => safeCaseName(value) ? undefined : (zh ? "请输入 1–70 个字母、数字、汉字、空格或连接符。" : "Use 1–70 letters, numbers, spaces or separators.") });
         if (!name) return;
+        this.waitStage("createPytest");
         const entry = await writeCase(parent[0].fsPath,name,plan,group);
+        this.waitStage("indexCase");
         const uri = vscode.Uri.file(path.join(entry.folder, "workflow.json"));
         const existing = this.state.cases.find(row => row.uri === selected?.uri);
         await this.caseLibrary.add(uri, {name, source: this.state.draft ? "recording" : (existing?.source || "workflow"), origin: existing?.origin});
@@ -2015,8 +2121,10 @@ class Workbench {
     async choosePlan() {
         if (this.state.draft) throw new Error(this.text.activeRecording);
         if (this.state.caseReview) throw new Error(this.text.stationEditFirst);
+        this.waitStage("chooseFile");
         const [uri] = await vscode.window.showOpenDialog({ canSelectMany: false, filters: planFilters }) || [];
         if (!uri) return;
+        this.waitStage("caseOpen");
         if (!this.state.cases.some(item=>item.uri===uri.toString()) && await this.caseLibrary.registerExisting(uri))
             await this.refreshCases();
         await this.setPlan(uri);
@@ -2053,8 +2161,16 @@ class Workbench {
             const uri = vscode.Uri.parse(plan.uri);
             if (this.panel && this.watchedUri !== plan.uri) this.watchPlan(uri);
             const editing = vscode.workspace.textDocuments.find(doc => doc.isDirty && doc.uri.toString() === plan.uri);
-            const contents = editing ? editing.getText() : Buffer.from(await vscode.workspace.fs.readFile(uri)).toString("utf8");
-            if (!entry && uri.scheme === "file" && path.basename(uri.fsPath) === "workflow.json") entry = await findCase(uri);
+            const lookup=!entry && uri.scheme==="file" && path.basename(uri.fsPath)==="workflow.json";
+            let contents;
+            if (editing) {
+                contents=editing.getText();
+                if (lookup) entry=await findCase(uri);
+            } else {
+                const [data,found]=await Promise.all([vscode.workspace.fs.readFile(uri),lookup ? findCase(uri) : entry]);
+                entry=found;
+                contents=Buffer.from(data).toString("utf8");
+            }
             try {
                 const file=readWorkflow(contents);
                 const workspaceBinding = Boolean(!file.scenario && this.networks.bindings[plan.uri]);

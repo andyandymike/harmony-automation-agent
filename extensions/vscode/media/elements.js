@@ -51,6 +51,7 @@ const words = {
 };
 let model, language, render, choose;
 let selected, edit, tested={}, hover, pictureKey;
+let sampleTimer, sampleSent=false;
 const $=id=>document.getElementById(id);
 const w=k=>words[k][/^zh/i.test(language)?1:0];
 const btn=(key,action,off=false,attrs="")=>'<button type="button" class="button" data-el="'+action+'" '+(off?'disabled':'')+' '+attrs+'>'+escape(w(key))+'</button>';
@@ -75,9 +76,35 @@ function samplingPause() {
 function refreshSamplingHint() {
     const hint=$("el-sampling-pause");
     if (hint) hint.textContent=samplingPause();
+    scheduleSample();
+}
+
+function canSample() {
+    return model?.tool==="inspect" && !model.busy && !document.hidden && !preparingElements(model) &&
+        phoneReady() && !model.elements?.picking && model.elements?.watches?.length && !samplingPause();
+}
+
+function cancelSample() {
+    if (sampleTimer===undefined) return;
+    clearTimeout(sampleTimer);
+    sampleTimer=undefined;
+}
+
+// The host publishes busy while a read runs. Start a fresh idle interval
+// when it finishes, preserving the deadline across unrelated updates.
+function scheduleSample() {
+    if (!render || sampleSent || !canSample()) return cancelSample();
+    if (sampleTimer!==undefined) return;
+    sampleTimer=setTimeout(()=>{
+        sampleTimer=undefined;
+        if (!canSample()) return;
+        sampleSent=true; // A local focus change cannot acknowledge a read.
+        send("elementSample");
+    },2500);
 }
 
 export function bindElements(onRender,onSelect,{selectCaseTarget,endCasePick}={}) {
+    cancelSample();
     render=onRender; choose=onSelect;
     $("element-pick-mode").addEventListener("click",()=>{
         if (phoneReady() && !model.elements?.picking) send("elementMode",{picking:true});
@@ -137,11 +164,7 @@ export function bindElements(onRender,onSelect,{selectCaseTarget,endCasePick}={}
     });
     document.addEventListener("focusin",refreshSamplingHint);
     document.addEventListener("focusout",()=>queueMicrotask(refreshSamplingHint));
-    setInterval(()=>{
-        if (!document.hidden && model?.tool==="inspect" && !model.busy && phoneReady() &&
-            !model.elements?.picking && model.elements?.watches.length && !samplingPause())
-            send("elementSample");
-    },2500);
+    document.addEventListener("visibilitychange",scheduleSample);
 }
 
 function pressAction(node,locator,unique) {
@@ -182,7 +205,10 @@ export function elementMenuItems(ref) {
 export function updateElements(next,lang,t) {
     const switched = model?.device!==next.device;
     model=next;language=lang;
+    sampleSent=false;
     if (switched || !phoneReady()) { selected=edit=hover=undefined; tested={}; }
+    if (switched) cancelSample();
+    scheduleSample();
     const pick=$("element-pick-mode"),operate=$("element-operate-mode");
     const inspect=next.tool==="inspect" && phoneReady();
     const picking=inspect && !!next.elements?.picking;

@@ -105,6 +105,22 @@ test("new images invalidate the old hint and only the same geometry can recheck 
     assert.equal(commands.length,2);
 });
 
+test("provisional outlines and changes yield to the verified hover result",async t=>{
+    const {move,send,receive,outline,label}=await harness(t);
+    move();
+    const reply={...send(),type:"hoverResult",bounds:{left:2,top:22,right:18,bottom:30}};
+    receive({...reply,status:"candidate"});
+    assert.equal(label.textContent,"候选区域");
+    assert.equal(outline.hidden,false);
+    receive({...reply,status:"changed",bounds:undefined});
+    assert.equal(label.textContent,"画面已变化");
+    assert.equal(outline.hidden,true);
+    receive({...reply,status:"element"});
+    assert.equal(label.textContent,"已识别元素");
+    receive({...reply,status:"candidate"});
+    assert.equal(label.textContent,"已识别元素");
+});
+
 test("pressing, leaving, scrolling, losing focus or becoming busy drops hints and pending requests",async t=>{
     const {move,send,events,state,commands,receive,sync,layer}=await harness(t);
     move(5,{pointerType:"touch"});

@@ -3,6 +3,8 @@ const labels={
     ambiguous:["Multiple matches","多个候选"],
     unknown:["No element found","未识别到元素"],
     preparing:["Checking…","识别中…"],
+    candidate:["Possible target","候选区域"],
+    changed:["Screen changed","画面已变化"],
 };
 
 const clamp=(value,max)=>Math.max(0,Math.min(value,max));
@@ -81,7 +83,7 @@ export function installRecordingHover(canvas,{postLive,point,getFrame,enabled,la
             message.geometry!==frame.geometry || message.imageId!==frame.imageId ||
             !Object.hasOwn(labels,message.status)) return;
         const {status,bounds}=message;
-        active.done=status!=="preparing";
+        active.done=!message.watch && !["preparing","candidate","changed"].includes(status);
         const view=projectHover(canvas,frame,active.at,bounds);
         if (!view.width || !view.height) return clear();
         layer.dataset.status=status;
